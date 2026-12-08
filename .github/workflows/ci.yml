@@ -19,7 +19,7 @@ jobs:
       - name: install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
-          # Pinned like mypy below: without this the action floats to latest,
+          # Pinned like ty below: without this the action floats to latest,
           # letting CI resolve requirements.lock with a different resolver than
           # contributor machines. Bump together with local `uv --version`.
           version: "0.12.3"
@@ -28,10 +28,10 @@ jobs:
           # truth for the interpreter instead of a second literal in CI YAML.
 
       # Needs uv on PATH from the step above. Pinned to the version local dev
-      # documents its mypy ratchet against (pyproject.toml); a floating latest
+      # documents its ty ratchet against (pyproject.toml); a floating latest
       # here would let CI and contributor machines disagree on the gate.
-      - name: install uv tool (mypy)
-        run: uv tool install mypy==2.1.0
+      - name: install uv tool (ty)
+        run: uv tool install ty==1.3.0
 
       # Same entry point as local dev: hash-checked requirements.lock, so CI
       # cannot drift from what contributors install via `make setup`.

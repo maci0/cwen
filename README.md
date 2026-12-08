@@ -147,7 +147,7 @@ make verify-e2e    # 4-layer residual compare vs numpy reference
 make bench-spec    # speculation microbench: batched GEMV, rollback, block sweep
 .venv/bin/python tools/spec_e2e.py --quick   # plain-vs-spec stream equality suite
 make fuzz-run      # libFuzzer + ASan over GGUF/CWENR/.spec/frame parsers
-make lint          # cppcheck + shellcheck + ruff + mypy
+make lint          # cppcheck + shellcheck + ruff + ty
 ```
 
 The durable gate (`tools/test_speed_gates.sh`) pins the decode chain so
