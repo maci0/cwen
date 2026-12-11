@@ -1615,6 +1615,47 @@ static inline void dot_q4_bcol(const uint8_t *restrict qs, size_t qstr, size_t q
   }
   for(int b=0;b<B;b++) Y[(size_t)b*ys]=_mm512_reduce_add_ps(acc[b]);
 }
+
+/* Unpack-once Q6_K row against B activation columns. The per-column gemvb
+   fallback repeats the whole nibble/high-bit assembly for every verify
+   column; here each 16-weight group decodes to one vector, then FMAs
+   against every column. One accumulator per column: 8 zmm at B=8 plus
+   the decoded weight and the activation stream, inside the 32-zmm budget.
+   B is a compile-time constant at every call site (the gemvb switch), so
+   the accumulator array allocates to registers instead of spilling; B=1
+   and B>Q6K_BCOL_MAX stay on the per-column path. */
+#define Q6K_BCOL_MAX 8
+static inline __attribute__((always_inline)) void
+dot_q6_bcol(const block_q6_K *restrict x, const float *restrict X, int xs, int K,
+            float *restrict Y, int ys, int B) {
+  __m512 acc[Q6K_BCOL_MAX];
+  for(int b=0;b<B;b++) acc[b]=_mm512_setzero_ps();
+  const float *y0=X;
+  for(int i=0,nb=K/QK_K;i<nb;i++){
+    const float d=f16_fast(x[i].d);
+    const uint8_t *ql=x[i].ql, *qh=x[i].qh; const int8_t *sc=x[i].scales;
+    __builtin_prefetch(x+i+1,0,0);
+    for(int half=0;half<2;half++){
+#pragma GCC unroll 2
+      for(int hg=0;hg<2;hg++){
+        const __m128i hv=_mm_loadu_si128((const __m128i*)(qh+hg*16));
+        const __m128i qa=_mm_loadu_si128((const __m128i*)(ql+hg*16));
+        const __m128i qb=_mm_loadu_si128((const __m128i*)(ql+32+hg*16));
+#pragma GCC unroll 4
+        for(int s=0;s<4;s++){
+          const int g=s*2+hg;
+          const __m512 w=q6k_grp((s&1)?qb:qa,hv,s>>1,s*2,d*(float)sc[g]);
+          const int off=s*32+hg*16;
+#pragma GCC unroll 8
+          for(int b=0;b<B;b++)
+            acc[b]=_mm512_fmadd_ps(w,_mm512_loadu_ps(y0+(size_t)b*xs+off),acc[b]);
+        }
+      }
+      y0+=128; ql+=64; qh+=32; sc+=8;
+    }
+  }
+  for(int b=0;b<B;b++) Y[(size_t)b*ys]=_mm512_reduce_add_ps(acc[b]);
+}
 #endif
 
 /* Batched gemv: Y[b*ys+j] = row j of W dotted against activation column b.
@@ -1707,6 +1748,35 @@ gemvb(const Tensor *Wt, const float *X, int xs, float *Y, int ys, int B) {
       dot_q4_bcol(qs+(size_t)i*rqs,32,(size_t)side*16,
                   sc+(size_t)i*rsc,2,(size_t)side,X,xs,nb,Y+i,ys,B);
     }
+    return;
+  }
+#endif
+#if defined(CWEN_AVX512) && !defined(CWEN_NO_BCOL)
+  if(Wt->type==T_Q6_K&&B>=2&&B<=Q6K_BCOL_MAX){
+    /* lm_head verify: one decode per 16-weight group, FMA against every
+       column. One instantiation per B; the switch hands the kernel a
+       compile-time B so its accumulators stay in registers. Wider blocks
+       (SPEC_BMAX 16) fall through to the per-column path below. */
+    const block_q6_K *_base=(const block_q6_K*)Wt->data;
+    const int _nb=K/QK_K;
+    int pfd=CWEN_PREFETCH>0?CWEN_PREFETCH:4;
+#define Q6K_GEMVB(B) do{ \
+    _Pragma("omp parallel for schedule(static)") \
+    for(int i=0;i<M;i++){ \
+      if(i+pfd<M) cwen_pf_w(_base+(size_t)(i+pfd)*_nb); \
+      dot_q6_bcol(_base+(size_t)i*_nb, X, xs, K, Y+i, ys, B); \
+    } \
+}while(0)
+    switch(B){
+      case 2: Q6K_GEMVB(2); break;
+      case 3: Q6K_GEMVB(3); break;
+      case 4: Q6K_GEMVB(4); break;
+      case 5: Q6K_GEMVB(5); break;
+      case 6: Q6K_GEMVB(6); break;
+      case 7: Q6K_GEMVB(7); break;
+      case 8: Q6K_GEMVB(8); break;
+    }
+#undef Q6K_GEMVB
     return;
   }
 #endif
@@ -4406,7 +4476,9 @@ int main(int argc, char **argv) {
    Microbenchmarks for the block-speculation machinery. One PASS line per
    section; exit 0 iff all pass.
      GEMVB <tensor> B=<b>  batched gemv ms/iter + effective weight GB/s,
-                           output checked against B separate gemv calls
+                           output checked against B separate gemv calls,
+                           abs tolerance 1e-4 (stated, never "exact": the
+                           batched kernels reduce in a different order)
      SNAP                  GDN snapshot save+load pair (rollback cost)
      BLOCK B=<b>           reset+prefill-subtracted cost of one verify block
                            vs B serial forwards (the speculation break-even) */
@@ -4454,13 +4526,24 @@ int main(int argc,char **argv) {
   static const char *names[]={"blk.0.attn_qkv.weight","blk.0.ffn_gate.weight",
                               "blk.0.ffn_down.weight","blk.0.ssm_out.weight",
                               "output.weight"};
-  const int Bs[]={1,2,4,8};
+  /* every B the bcol kernels serve, including the odd sizes; B=1 is the
+     per-column control. Bs_wide sits past both bcol register budgets
+     (Q4RS_BCOL_MAX/Q6K_BCOL_MAX = 8) and proves the per-column fallback:
+     Q6_K only, the one kernel with a wider dispatch. */
+  const int Bs[]={1,2,3,4,5,6,7,8};
+  const int Bs_wide[]={9,16};
+  const int block_Bs[]={2,4,8};
   int fails=0;
-  /* --- GEMVB scaling + correctness vs B separate gemv calls --- */
+  /* --- GEMVB scaling + correctness vs B separate gemv calls ---
+     The numerical contract is a stated 1e-4 absolute tolerance, not exact
+     equality: gemvb reduces each row in a different f32 order than B
+     independent gemv calls, so the low mantissa bits move. */
+  printf("GEMVB tolerance: max |gemvb(B) - B independent gemv| <= 1e-4 abs"
+         " (reduction order differs per path; not bitwise)\n");
   for(size_t ni=0;ni<sizeof names/sizeof*names;ni++){
     Tensor *t=find_tensor(names[ni]);
     if(!t){fprintf(stderr,"bench_spec: tensor '%s' not found\n",names[ni]);return 1;}
-    int K=t->ne0,M=t->ne1,Bmax=8;
+    int K=t->ne0,M=t->ne1,Bmax=16;
     float *x=aligned_alloc(64,(size_t)K*Bmax*4); /* Bmax activation columns */
     float *Y =aligned_alloc(64,(size_t)M*Bmax*4);
     float *Yr=aligned_alloc(64,(size_t)M*Bmax*4);
@@ -4468,15 +4551,17 @@ int main(int argc,char **argv) {
     uint32_t seed=0xc0ffeeu+(uint32_t)ni;
     bench_fill(x,K*Bmax,&seed);
     size_t wbytes=row_bytes(t->type,K)*(size_t)M;
-    for(int bi=0;bi<4;bi++){
-      int b=Bs[bi];
+    int nB=(int)(sizeof Bs/sizeof*Bs);
+    int nwide=t->type==T_Q6_K?(int)(sizeof Bs_wide/sizeof*Bs_wide):0;
+    for(int bi=0;bi<nB+nwide;bi++){
+      int b=bi<nB?Bs[bi]:Bs_wide[bi-nB];
       memset(Y,0,(size_t)M*b*4); memset(Yr,0,(size_t)M*b*4);
       for(int bb=0;bb<b;bb++) gemv(t,x+(size_t)bb*K,Yr+(size_t)bb*M);
       gemvb(t,x,K,Y,M,b);
       float ma=0;
       for(size_t i=0;i<(size_t)M*b;i++){float d=fabsf(Y[i]-Yr[i]);if(d>ma)ma=d;}
       if(ma>1e-4f){
-        printf("FAIL GEMVB %s B=%d max_abs=%.6g\n",names[ni],b,(double)ma);
+        printf("FAIL GEMVB %s B=%d max_abs=%.6g tol_abs=1e-4\n",names[ni],b,(double)ma);
         fails++; continue;
       }
       double t0=bench_now();
@@ -4515,8 +4600,8 @@ int main(int argc,char **argv) {
        drafts were proposed, so sweep starts at 2. Arms alternate rep-by-rep
        (sequential phases tracked machine drift, not code) and keep min-of-R:
        shared-box preemption inflates means. */
-    for(int bi=1;bi<4;bi++){
-      int b=Bs[bi];
+    for(int bi=0;bi<3;bi++){
+      int b=block_Bs[bi];
       reset_state(); bench_prefill(pre,P);
       double blkms=1e30,serms=1e30;
       for(int r=0;r<R;r++){
