@@ -1646,10 +1646,9 @@ dot_q6_bcol(const block_q6_K *restrict x, const float *restrict X, int xs, int K
           const int g=s*2+hg;
           const __m512 w=q6k_grp((s&1)?qb:qa,hv,s>>1,s*2,d*(float)sc[g]);
           const int off=s*32+hg*16;
-          const float *yb=y0+off;
 #pragma GCC unroll 8
-          for(int b=0;b<B;b++,yb+=xs)
-            acc[b]=_mm512_fmadd_ps(w,_mm512_loadu_ps(yb),acc[b]);
+          for(int b=0;b<B;b++)
+            acc[b]=_mm512_fmadd_ps(w,_mm512_loadu_ps(y0+(size_t)b*xs+off),acc[b]);
         }
       }
       y0+=128; ql+=64; qh+=32; sc+=8;
