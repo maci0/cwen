@@ -1156,11 +1156,58 @@ dot_q5_K(const block_q5_K *restrict x, const float *restrict y, int n) {
   return sum;
 #endif
 }
+#if defined(CWEN_AVX512)
+/* Assemble one 16-weight scale group: the nibble of qv (hi=0 low, 1 high)
+   joined with the 2-bit field at shift sh of hv, centered at 32, scaled by
+   d*sc. hi/sh are compile-time constants at every call site (the group
+   loops fully unroll), so the shifts fold into the instructions. The byte
+   shifts ride epi16 lanes but never cross bytes: operands stay under 4 bits,
+   and the post-shift nibble masks strip any neighbor leakage. */
+static inline __m512 q6k_grp(__m128i qv, __m128i hv, int hi, int sh, float dsc) {
+  const __m128i lo=_mm_and_si128(hi?_mm_srli_epi16(qv,4):qv,_mm_set1_epi8(0x0F));
+  const __m128i h2=_mm_and_si128(_mm_srli_epi16(hv,sh),_mm_set1_epi8(0x03));
+  const __m128i q=_mm_sub_epi8(_mm_or_si128(lo,_mm_slli_epi16(h2,4)),_mm_set1_epi8(32));
+  return _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(q)),_mm512_set1_ps(dsc));
+}
+#endif
 /* Q6_K: 4-acc FMA, no stack int temps (lm_head ~11% cycles). */
 static float __attribute__((hot))
 dot_q6_K(const block_q6_K *restrict x, const float *restrict y, int n) {
   assert(n%QK_K==0);
-#if defined(__AVX2__)
+#if defined(CWEN_AVX512)
+  /* 16 lanes span exactly one scale group. Per 128-weight half: 3 chunk
+     loads serve all 8 groups (qa/qb each feed a low- and a high-nibble
+     stream, hv feeds four 2-bit fields), one accumulator per group, reduce
+     once per row. Replaces the AVX2 branch's per-lane scalar setr assembly.
+     The activation (20 KB) is reused by every row, so only the weight
+     stream is prefetched. */
+  __m512 acc[8];
+  for(int g=0;g<8;g++) acc[g]=_mm512_setzero_ps();
+  const float *yy=y;
+  for(int i=0,nb=n/QK_K;i<nb;i++){
+    const float d=f16_fast(x[i].d);
+    const uint8_t *ql=x[i].ql, *qh=x[i].qh; const int8_t *sc=x[i].scales;
+    __builtin_prefetch(x+i+1,0,0);
+    for(int half=0;half<2;half++){
+#pragma GCC unroll 2
+      for(int hg=0;hg<2;hg++){
+        const __m128i hv=_mm_loadu_si128((const __m128i*)(qh+hg*16));
+        const __m128i qa=_mm_loadu_si128((const __m128i*)(ql+hg*16));
+        const __m128i qb=_mm_loadu_si128((const __m128i*)(ql+32+hg*16));
+#pragma GCC unroll 4
+        for(int s=0;s<4;s++){
+          const int g=s*2+hg;
+          const __m512 w=q6k_grp((s&1)?qb:qa,hv,s>>1,s*2,d*(float)sc[g]);
+          acc[g]=_mm512_fmadd_ps(w,_mm512_loadu_ps(yy+s*32+hg*16),acc[g]);
+        }
+      }
+      yy+=128; ql+=64; qh+=32; sc+=8;
+    }
+  }
+  const __m512 s01=_mm512_add_ps(acc[0],acc[1]),s23=_mm512_add_ps(acc[2],acc[3]);
+  const __m512 s45=_mm512_add_ps(acc[4],acc[5]),s67=_mm512_add_ps(acc[6],acc[7]);
+  return _mm512_reduce_add_ps(_mm512_add_ps(_mm512_add_ps(s01,s23),_mm512_add_ps(s45,s67)));
+#elif defined(__AVX2__)
   __m256 acc0=_mm256_setzero_ps(), acc1=_mm256_setzero_ps();
   __m256 acc2=_mm256_setzero_ps(), acc3=_mm256_setzero_ps();
   const float *yy=y;
