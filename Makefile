@@ -93,7 +93,7 @@ help:
 	@echo "  make run_prof     profiling build for tools/profile_*.sh"
 	@echo "  make buildinfo    print toolchain + flags snapshot"
 	@echo "  make check-loc    run.c line count (informational)"
-	@echo "  make lint         static analysis: shellcheck + cppcheck + ruff (venv) + mypy"
+	@echo "  make lint         static analysis: shellcheck + cppcheck + ruff (venv) + ty"
 	@echo "  make clean        remove built binaries"
 
 # One-time dev env: project-local .venv via uv, installed from the hash-checked
@@ -139,15 +139,15 @@ check-loc:
 	@echo "run.c: $$(wc -l < run.c) lines"
 
 # Static analysis gate: shellcheck + cppcheck(warning,performance,portability)
-# + ruff (lint + format check) + mypy. All must stay green.
-# shellcheck/cppcheck/mypy are system packages; ruff comes from requirements.txt via make setup.
+# + ruff (lint + format check) + ty. All must stay green.
+# shellcheck/cppcheck/ty are system packages; ruff comes from requirements.txt via make setup.
 lint: | pycheck
 	@shellcheck -S style tools/*.sh
 	@cppcheck -q --enable=warning,performance,portability --check-level=exhaustive \
 	  --std=c11 --platform=unix64 --error-exitcode=1 run.c tools/fuzz_loader.c
 	@$(PY) -m ruff check tools/
 	@$(PY) -m ruff format --check tools/
-	@mypy
+	@ty check
 	@echo "lint OK"
 
 clean:

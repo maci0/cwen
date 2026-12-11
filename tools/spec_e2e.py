@@ -47,6 +47,8 @@ def build_corpus() -> dict[str, Case]:
         print("pip/uv: install transformers tokenizers", file=sys.stderr)
         raise SystemExit(1) from err
     tok = AutoTokenizer.from_pretrained("model")
+    if tok is None:
+        raise SystemExit("could not load tokenizer from model/")
 
     def enc(text: str) -> list[int]:
         return tok.encode(text, add_special_tokens=False)

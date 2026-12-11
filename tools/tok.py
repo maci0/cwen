@@ -35,6 +35,9 @@ def main() -> int:
 
     try:
         tok = AutoTokenizer.from_pretrained(args.model)
+        if tok is None:
+            msg = "tokenizer loader returned no tokenizer"
+            raise OSError(msg)
     except OSError as e:
         print(
             f"tok: cannot load tokenizer from '{args.model}': {e} "

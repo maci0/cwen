@@ -36,6 +36,8 @@ def build_prompt_ids(repeats: int) -> list[int]:
         print("transformers not installed; run 'make setup'", file=sys.stderr)
         raise SystemExit(1) from err
     tok = AutoTokenizer.from_pretrained("model")
+    if tok is None:
+        raise SystemExit("could not load tokenizer from model/")
     full = tok.encode(REPEAT_TEXT, add_special_tokens=False)
     part = tok.encode(REPEAT_TEXT[: len(REPEAT_TEXT) // 2], add_special_tokens=False)
     return full * repeats + part
