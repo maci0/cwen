@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 400" width="760" height="400">
+<style>
+  text { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+  .title { font-size: 16px; font-weight: 700; fill: #0f172a; }
+  .sub { font-size: 11.5px; fill: #475569; }
+  .panel { font-size: 12.5px; font-weight: 700; fill: #1e293b; }
+  .label { font-size: 11px; font-weight: 500; fill: #334155; }
+  .val { font-size: 11px; font-weight: 700; fill: #0f172a; }
+  .delta { font-size: 10.5px; font-weight: 700; fill: #15803d; }
+  .axis { font-size: 10px; fill: #64748b; }
+</style>
+<rect width="760" height="400" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<text x="20" y="28" class="title">v0.1.0 to v0.4.0 Memory Footprint Reduction (27B Geometry)</text>
+<text x="20" y="46" class="sub">L_FULL=16 lazy FP16/Q8_0 KV, L_LIN=48 FP16 Srec, aliased scratch, and sub-block CWEN_STREAM</text>
+<rect x="20" y="64" width="350" height="316" rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<text x="34" y="86" class="panel">Measured Process RSS &amp; Static BSS</text>
+<line x1="34" y1="268" x2="356" y2="268" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3"/>
+<text x="34" y="108" class="label">Peak RSS (v0.1.0 resident)</text>
+<rect x="34" y="114" width="295.4" height="22" rx="4" fill="#94a3b8"/>
+<text x="321.4" y="129" text-anchor="end" font-size="11" font-weight="700" fill="#ffffff">1,969.3 MiB</text>
+<text x="34" y="160" class="label">Peak RSS (v0.3.0 STREAM)</text>
+<text x="349" y="160" text-anchor="end" class="delta">-85.8%</text>
+<rect x="34" y="166" width="42.1" height="22" rx="4" fill="#60a5fa"/>
+<text x="84.1" y="181" class="val">280.5 MiB</text>
+<text x="34" y="212" class="label">Peak RSS (v0.4.0 STREAM+SREC_F16)</text>
+<text x="349" y="212" text-anchor="end" class="delta">-92.8%</text>
+<rect x="34" y="218" width="21.2" height="22" rx="4" fill="#16a34a"/>
+<text x="63.2" y="233" class="val">141.3 MiB</text>
+<text x="34" y="292" class="label">Static BSS (v0.1.0 -> v0.4.0)</text>
+<text x="349" y="292" text-anchor="end" class="delta">-95.8%</text>
+<rect x="34" y="298" width="13.2" height="22" rx="4" fill="#16a34a"/>
+<text x="55.2" y="313" class="val">35.34 -> 1.48 MiB</text>
+<rect x="390" y="64" width="350" height="316" rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<text x="404" y="86" class="panel">32k-Context KV &amp; GDN State (27B)</text>
+<text x="404" y="108" class="label">v0.1.0: 64L FP32 KV upfront</text>
+<text x="719" y="108" text-anchor="end" class="axis">baseline</text>
+<rect x="404" y="114" width="315.0" height="22" rx="4" fill="#94a3b8"/>
+<text x="711.0" y="129" text-anchor="end" font-size="11" font-weight="700" fill="#ffffff">16.00 GiB</text>
+<text x="404" y="160" class="label">Compact L_FULL=16 FP32 KV</text>
+<text x="719" y="160" text-anchor="end" class="delta">-75.0%</text>
+<rect x="404" y="166" width="78.8" height="22" rx="4" fill="#60a5fa"/>
+<text x="490.8" y="181" class="val">4.00 GiB</text>
+<text x="404" y="212" class="label">Default FP16 KV (full 32k)</text>
+<text x="719" y="212" text-anchor="end" class="delta">-87.5%</text>
+<rect x="404" y="218" width="39.4" height="22" rx="4" fill="#2563eb"/>
+<text x="451.4" y="233" class="val">2.00 GiB</text>
+<text x="404" y="264" class="label">CWEN_KV_Q8=1 (full 32k)</text>
+<text x="719" y="264" text-anchor="end" class="delta">-93.4%</text>
+<rect x="404" y="270" width="20.9" height="22" rx="4" fill="#0d9488"/>
+<text x="432.9" y="285" class="val">1.06 GiB</text>
+<text x="404" y="316" class="label">Lazy 512-tok KV + SREC_F16 (72M)</text>
+<text x="719" y="316" text-anchor="end" class="delta">-99.4%</text>
+<rect x="404" y="322" width="8.0" height="22" rx="4" fill="#16a34a"/>
+<text x="420.0" y="337" class="val">89-104 MiB</text>
+</svg>

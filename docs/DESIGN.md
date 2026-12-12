@@ -294,13 +294,13 @@ GQA, partial interleaved mRoPE, L1d-resident online tiled (`Bc=64`) Flash-style 
 
 ---
 
-## SIMD and execution strategy (v0.3.0)
+## SIMD and execution strategy (v0.4.0)
 
 ```mermaid
 flowchart LR
   A["Quantized weights<br/>(Q4_0 / Q4_1 / Q5_K / Q6_K / CWENR v4)"] --> B{"CWEN_FAST_INT8=1?"}
   B -->|no: exact default| C{"Built with AVX512=1?"}
-  B -->|yes: Q8_0 act quant| D["AVX2 vpmaddubsw/vpmaddwd<br/>or AVX-512 VNNI vpdpbusd"]
+  B -->|yes: Q8_0 act quant| D["2-row GEMV + 2xB GEMVB<br/>AVX2 vpmaddubsw/vpmaddwd<br/>or AVX-512 VNNI vpdpbusd"]
   C -->|yes| E["AVX-512 pure SIMD unpack<br/>2-row GEMV + 2x8 strip GEMVB"]
   C -->|no| F["AVX2 pure SIMD unpack<br/>2-row GEMV + 2x4 strip GEMVB"]
   D --> G["Fused single-region layer OpenMP<br/>(qkv+z+a+b / wq+wk+wv / gate+up+silu)<br/>+ inline residual add"]
@@ -313,20 +313,20 @@ flowchart LR
 ```mermaid
 flowchart TD
   W["Weight mmap (GGUF / CWENR v4)"] --> S{"CWEN_STREAM=1<br/>or file > 75% MemAvailable?"}
-  S -->|yes| ST["warm=0, MADV_SEQUENTIAL<br/>MADV_WILLNEED(l+1) + MADV_DONTNEED(l)<br/>lm_head 16k-row strip eviction"]
+  S -->|yes| ST["warm=0, MADV_SEQUENTIAL<br/>Per-sub-block MADV_DONTNEED + prefetch<br/>lm_head 4k-row (~16 MiB) strip eviction"]
   S -->|no| RES["Resident warm mmap<br/>(drop replaced GGUF spans via MADV_DONTNEED)"]
 
   ST --> RT["Runtime state (1.48 MiB static BSS)"]
   RES --> RT
 
   RT --> KV["KV cache: L_FULL=16 layers<br/>Lazy 512-tok chunks<br/>FP16 default / CWEN_KV_Q8=1 / CWEN_KV_F32=1"]
-  RT --> GDN["GDN state: L_LIN=48 layers<br/>2-pass row-major Srec + SoA Cstate<br/>Lazy SnapS/SnapC + zero-GEMV gdn_replay_prefix"]
+  RT --> GDN["GDN state: L_LIN=48 layers<br/>2-pass row-major Srec (FP32 or CWEN_SREC_F16=1)<br/>SoA Cstate + lazy Snap + zero-GEMV replay"]
   RT --> SCR["Block scratch: aliased B_arena<br/>Blogits gated on spec_enabled<br/>Online Bc=64 attention (0 B Attn_ag)"]
 ```
 
 ### Opt-in Int8 dot path (`CWEN_FAST_INT8=1`)
 
-Early naive VNNI at `B=1` (`CWEN_IDEA_VNNI=1`) failed strict `1e-4` goldens and ran slower due to per-block overhead. In `v0.3.0`, an opt-in `CWEN_FAST_INT8=1` path quantizes activations once per GEMV/GEMVB call to Q8_0 (folding zero-points via precomputed `dsum8`/`dsum32`) and dispatches to AVX2 `vpmaddubsw`/`vpmaddwd` or AVX-512 VNNI `vpdpbusd` for `Q4_0`, `Q4_0RS`, `Q4_0RSI`, and `Q6_K` (1.87x end-to-end on AVX2, `cos = 0.99988`, `top1_eq = True`), while the default path stays exact FP32 SIMD.
+Early naive VNNI at `B=1` (`CWEN_IDEA_VNNI=1`) failed strict `1e-4` goldens and ran slower due to per-block overhead. In `v0.4.0`, an opt-in `CWEN_FAST_INT8=1` path quantizes activations once per GEMV/GEMVB call to Q8_0 (folding zero-points and exact `sum_y` per 32-element block) and dispatches 2-row GEMV and 2-row x B-col GEMVB to AVX2 `vpmaddubsw`/`vpmaddwd` or AVX-512 VNNI `vpdpbusd` across `Q4_0`, `Q4_1`, `Q5_K`, `Q6_K`, `Q4_0RS`, and `Q4_0RSI` (2.18x end-to-end on AVX2, `cos = 0.99957`, `top1_eq = True`), while the default path stays exact FP32 SIMD.
 
 ### OpenMP
 
@@ -473,9 +473,9 @@ acceptance window) prevents waste on low-match workloads.
 
 ### Measured comparison charts
 
-![v0.1.0 to v0.3.0 speedup](assets/v030_speedup.svg)
+![v0.1.0 to v0.4.0 speedup](assets/v040_speedup.svg)
 
-![v0.1.0 to v0.3.0 memory footprint](assets/v030_memory.svg)
+![v0.1.0 to v0.4.0 memory footprint](assets/v040_memory.svg)
 
 ![Acceptance by workload](assets/acceptance.svg)
 
