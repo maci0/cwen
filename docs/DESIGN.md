@@ -290,46 +290,47 @@ Plus causal depthwise conv on qkv before the rule.
 
 ### Full attention
 
-GQA, partial interleaved mRoPE, softmax, **output × sigmoid(gate)**, o_proj. KV cache append.
+GQA, partial interleaved mRoPE, L1d-resident online tiled (`Bc=64`) Flash-style softmax with double-precision running normalization, **output x sigmoid(gate)**, `o_proj` with inline residual add, and compacted `L_FULL=16` lazy chunked FP16 (`CWEN_KV_Q8=1` / `CWEN_KV_F32=1` optional) KV cache.
 
 ---
 
-## SIMD strategy (Zen 3+)
+## SIMD and execution strategy (v0.3.0)
 
 ```mermaid
 flowchart LR
-  A[q4_gemv scalar golden] --> B[AVX2 fused unpack+FMA]
-  B --> C{Built with AVX512=1?}
-  C -->|yes| D[AVX-512 kernels, compile-time]
-  C -->|no| E[stay AVX2]
-  D --> F[cache block / prefetch / OpenMP over out rows]
-  E --> F
+  A["Quantized weights<br/>(Q4_0 / Q4_1 / Q5_K / Q6_K / CWENR v4)"] --> B{"CWEN_FAST_INT8=1?"}
+  B -->|no: exact default| C{"Built with AVX512=1?"}
+  B -->|yes: Q8_0 act quant| D["AVX2 vpmaddubsw/vpmaddwd<br/>or AVX-512 VNNI vpdpbusd"]
+  C -->|yes| E["AVX-512 pure SIMD unpack<br/>2-row GEMV + 2x8 strip GEMVB"]
+  C -->|no| F["AVX2 pure SIMD unpack<br/>2-row GEMV + 2x4 strip GEMVB"]
+  D --> G["Fused single-region layer OpenMP<br/>(qkv+z+a+b / wq+wk+wv / gate+up+silu)<br/>+ inline residual add"]
+  E --> G
+  F --> G
 ```
 
-### AVX2 Q4 GEMV sketch (product path)
+### Memory and billion-scale streaming architecture
 
-```c
-// For each output row r:
-//   acc = 0
-//   for block b over K/32:
-//     load scale; load 16B qs
-//     for j in 0..31:
-//       nibble -> (n-8)*scale
-//       acc += w * x[b*32+j]
-//   y[r] = acc
-// Optimize: process 8 floats of x with _mm256, unpack 8 weights, fmadd
+```mermaid
+flowchart TD
+  W["Weight mmap (GGUF / CWENR v4)"] --> S{"CWEN_STREAM=1<br/>or file > 75% MemAvailable?"}
+  S -->|yes| ST["warm=0, MADV_SEQUENTIAL<br/>MADV_WILLNEED(l+1) + MADV_DONTNEED(l)<br/>lm_head 16k-row strip eviction"]
+  S -->|no| RES["Resident warm mmap<br/>(drop replaced GGUF spans via MADV_DONTNEED)"]
+
+  ST --> RT["Runtime state (1.48 MiB static BSS)"]
+  RES --> RT
+
+  RT --> KV["KV cache: L_FULL=16 layers<br/>Lazy 512-tok chunks<br/>FP16 default / CWEN_KV_Q8=1 / CWEN_KV_F32=1"]
+  RT --> GDN["GDN state: L_LIN=48 layers<br/>2-pass row-major Srec + SoA Cstate<br/>Lazy SnapS/SnapC + zero-GEMV gdn_replay_prefix"]
+  RT --> SCR["Block scratch: aliased B_arena<br/>Blogits gated on spec_enabled<br/>Online Bc=64 attention (0 B Attn_ag)"]
 ```
 
-### Int8 VNNI path (benchmark-rejected)
+### Opt-in Int8 dot path (`CWEN_FAST_INT8=1`)
 
-The idea (dynamic-quant `x` tile to u8 + scale_x, expand q4→i8, `VPDPBUSD` accumulate,
-`y = acc * scale_w * scale_x`) was A/B'd via `CWEN_IDEA_VNNI=1`: it failed the Q4
-golden and ran ~0.5× slower (`OPTIMIZE.md` idea table). Rejected and removed; no VNNI
-code remains in `run.c`. Wide-load gains ship via the compile-time AVX-512 kernels (K3).
+Early naive VNNI at `B=1` (`CWEN_IDEA_VNNI=1`) failed strict `1e-4` goldens and ran slower due to per-block overhead. In `v0.3.0`, an opt-in `CWEN_FAST_INT8=1` path quantizes activations once per GEMV/GEMVB call to Q8_0 (folding zero-points via precomputed `dsum8`/`dsum32`) and dispatches to AVX2 `vpmaddubsw`/`vpmaddwd` or AVX-512 VNNI `vpdpbusd` for `Q4_0`, `Q4_0RS`, `Q4_0RSI`, and `Q6_K` (1.87x end-to-end on AVX2, `cos = 0.99988`, `top1_eq = True`), while the default path stays exact FP32 SIMD.
 
 ### OpenMP
 
-Parallelize over **output rows** of `q4_gemv` (`#pragma omp parallel for`). Do not race residual buffers.
+Consecutive projections sharing normalized `xb` (`qkv+z+ssm_alpha+ssm_beta` in `layer_linear`, `wq+wk+wv` in `layer_full`, `gate+up+silu` + `ffn_down` in `mlp`) share a single `#pragma omp parallel` region with `nowait` loops, and `residual_add` fuses inline into `ssm_out`, `wo`, and `ffn_down`.
 
 ---
 
@@ -472,15 +473,9 @@ acceptance window) prevents waste on low-match workloads.
 
 ### Measured comparison charts
 
-![Acceptance by workload](assets/acceptance.svg)
+![v0.1.0 to v0.3.0 speedup](assets/v030_speedup.svg)
 
-![Container layout A/B](assets/layout_ab.svg)
-
-![Verify-block ceiling](assets/block_ceiling.svg)
-
-![Drafter precision](assets/precision.svg)
-
-### Comparison charts
+![v0.1.0 to v0.3.0 memory footprint](assets/v030_memory.svg)
 
 ![Acceptance by workload](assets/acceptance.svg)
 
