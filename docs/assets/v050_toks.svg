@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 390" width="760" height="390">
+<style>
+  text { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+  .title { font-size: 16px; font-weight: 700; fill: #0f172a; }
+  .sub { font-size: 11.5px; fill: #475569; }
+  .label { font-size: 11.5px; font-weight: 500; fill: #1e293b; }
+  .val { font-size: 11.5px; font-weight: 700; fill: #0f172a; }
+  .meta { font-size: 10.5px; fill: #475569; }
+  .axis { font-size: 10.5px; fill: #64748b; }
+</style>
+<rect width="760" height="390" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<text x="20" y="28" class="title">Steady-State Decode Throughput: v0.1.0 vs v0.5.0 (27B, AVX2, 2T)</text>
+<text x="20" y="46" class="sub">Warm page cache, ctx=4096, 2-vCPU Intel Xeon @ 2.30 GHz; cos = 0.999983, bit-exact tokens</text>
+<line x1="248.0" y1="62" x2="248.0" y2="340" stroke="#e2e8f0" stroke-width="1"/>
+<text x="248.0" y="356" text-anchor="middle" class="axis">0.0 tok/s</text>
+<line x1="317.6" y1="62" x2="317.6" y2="340" stroke="#e2e8f0" stroke-width="1"/>
+<text x="317.6" y="356" text-anchor="middle" class="axis">0.1 tok/s</text>
+<line x1="387.1" y1="62" x2="387.1" y2="340" stroke="#e2e8f0" stroke-width="1"/>
+<text x="387.1" y="356" text-anchor="middle" class="axis">0.2 tok/s</text>
+<line x1="456.7" y1="62" x2="456.7" y2="340" stroke="#e2e8f0" stroke-width="1"/>
+<text x="456.7" y="356" text-anchor="middle" class="axis">0.3 tok/s</text>
+<line x1="526.3" y1="62" x2="526.3" y2="340" stroke="#e2e8f0" stroke-width="1"/>
+<text x="526.3" y="356" text-anchor="middle" class="axis">0.4 tok/s</text>
+<line x1="595.9" y1="62" x2="595.9" y2="340" stroke="#e2e8f0" stroke-width="1"/>
+<text x="595.9" y="356" text-anchor="middle" class="axis">0.5 tok/s</text>
+<line x1="665.4" y1="62" x2="665.4" y2="340" stroke="#e2e8f0" stroke-width="1"/>
+<text x="665.4" y="356" text-anchor="middle" class="axis">0.6 tok/s</text>
+<line x1="735.0" y1="62" x2="735.0" y2="340" stroke="#e2e8f0" stroke-width="1"/>
+<text x="735.0" y="356" text-anchor="middle" class="axis">0.7 tok/s</text>
+<line x1="20" y1="242" x2="735" y2="242" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="238" y="84" text-anchor="end" class="label">v0.1.0 baseline (2T, resident)</text>
+<rect x="248" y="68" width="148.2" height="24" rx="4" fill="#94a3b8" fill-opacity="0.90"/>
+<text x="404.2" y="84" class="val">0.213 tok/s <tspan class="meta" font-weight="400">(1.00x | 1,969.6 MiB)</tspan></text>
+<text x="238" y="120" text-anchor="end" class="label">v0.5.0 exact FP32 (2T, resident)</text>
+<rect x="248" y="104" width="242.1" height="24" rx="4" fill="#2563eb" fill-opacity="0.90"/>
+<text x="498.1" y="120" class="val">0.348 tok/s <tspan class="meta" font-weight="400">(1.63x | 1,919.2 MiB)</tspan></text>
+<text x="238" y="156" text-anchor="end" class="label">v0.5.0 STREAM+INT8+F16+Q8 (2T)</text>
+<rect x="248" y="140" width="301.9" height="24" rx="4" fill="#16a34a" fill-opacity="0.90"/>
+<text x="541.9" y="156" text-anchor="end" font-size="11" font-weight="700" fill="#ffffff">0.434 tok/s (2.03x | 144.3 MiB (-92.7%))</text>
+<text x="238" y="192" text-anchor="end" class="label">v0.5.0 FAST_INT8 (2T, resident)</text>
+<rect x="248" y="176" width="395.9" height="24" rx="4" fill="#ea580c" fill-opacity="0.90"/>
+<text x="635.9" y="192" text-anchor="end" font-size="11" font-weight="700" fill="#ffffff">0.569 tok/s (2.67x | 1,919.5 MiB)</text>
+<text x="238" y="228" text-anchor="end" class="label">v0.5.0 INT8+SREC_F16+KV_Q8 (2T)</text>
+<rect x="248" y="212" width="412.6" height="24" rx="4" fill="#dc2626" fill-opacity="0.90"/>
+<text x="652.6" y="228" text-anchor="end" font-size="11" font-weight="700" fill="#ffffff">0.593 tok/s (2.78x | 1,847.3 MiB)</text>
+<text x="238" y="264" text-anchor="end" class="label">v0.1.0 CWEN_SPEC=1 (2T, p8)</text>
+<rect x="248" y="248" width="146.1" height="24" rx="4" fill="#94a3b8" fill-opacity="0.90"/>
+<text x="402.1" y="264" class="val">0.210 tok/s <tspan class="meta" font-weight="400">(1.00x | wall 79.62 s)</tspan></text>
+<text x="238" y="300" text-anchor="end" class="label">v0.5.0 CWEN_SPEC=1+INT8 (2T, p8)</text>
+<rect x="248" y="284" width="410.5" height="24" rx="4" fill="#7c3aed" fill-opacity="0.90"/>
+<text x="650.5" y="300" text-anchor="end" font-size="11" font-weight="700" fill="#ffffff">0.590 tok/s (2.81x | wall 26.76 s (2.98x))</text>
+</svg>
