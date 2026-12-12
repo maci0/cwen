@@ -30,7 +30,7 @@ flowchart TD
 
     V --> W{"walk: draft k == argmax at k-1?"}
     W -->|"all E accepted"| K["keep block state<br/>commit rows 0..B-1"]
-    W -->|"k < E"| R["snap_load, pos_n -= B<br/>forward_block(kept prefix)<br/>commit rows 0..k"]
+    W -->|"k < E"| R["snap_load, pos_n -= B<br/>gdn_replay_prefix(k+1) [0 GEMVs]<br/>commit rows 0..k"]
 
     K --> T
     R --> T
