@@ -10,7 +10,7 @@
   .axis { font-size: 10px; fill: #64748b; }
 </style>
 <rect width="760" height="400" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
-<text x="20" y="28" class="title">v0.1.0 to v0.4.0 Memory Footprint Reduction (27B Geometry)</text>
+<text x="20" y="28" class="title">v0.1.0 to v0.5.0 Memory Footprint Reduction (27B Geometry)</text>
 <text x="20" y="46" class="sub">L_FULL=16 lazy FP16/Q8_0 KV, L_LIN=48 FP16 Srec, aliased scratch, and sub-block CWEN_STREAM</text>
 <rect x="20" y="64" width="350" height="316" rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
 <text x="34" y="86" class="panel">Measured Process RSS &amp; Static BSS</text>
@@ -22,11 +22,11 @@
 <text x="349" y="160" text-anchor="end" class="delta">-85.8%</text>
 <rect x="34" y="166" width="42.1" height="22" rx="4" fill="#60a5fa"/>
 <text x="84.1" y="181" class="val">280.5 MiB</text>
-<text x="34" y="212" class="label">Peak RSS (v0.4.0 STREAM+SREC_F16)</text>
+<text x="34" y="212" class="label">Peak RSS (v0.5.0 STREAM+SREC_F16)</text>
 <text x="349" y="212" text-anchor="end" class="delta">-92.8%</text>
 <rect x="34" y="218" width="21.2" height="22" rx="4" fill="#16a34a"/>
 <text x="63.2" y="233" class="val">141.3 MiB</text>
-<text x="34" y="292" class="label">Static BSS (v0.1.0 -> v0.4.0)</text>
+<text x="34" y="292" class="label">Static BSS (v0.1.0 -> v0.5.0)</text>
 <text x="349" y="292" text-anchor="end" class="delta">-95.8%</text>
 <rect x="34" y="298" width="13.2" height="22" rx="4" fill="#16a34a"/>
 <text x="55.2" y="313" class="val">35.34 -> 1.48 MiB</text>

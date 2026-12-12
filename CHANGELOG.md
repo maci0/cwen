@@ -2,6 +2,15 @@
 
 Lab notebook for the Qwen3.8-27B decode-throughput loop.
 
+## 2026-12-12: v0.2.0 to v0.5.0 CPU-cycle, memory, and tok/s optimization series
+
+Four-milestone optimization pass across `run.c` verified on full 27B geometry (2-vCPU Xeon @ 2.30 GHz, AVX2+FMA+F16C, warm page cache, `ctx=4096`) with 0 compiler/cppcheck warnings, reproducible builds, and bit-exact token output:
+
+- **v0.2.0**: Pure SIMD vector unpack + 2-row blocking for `Q5_K`/`Q6_K`, full AVX2 SIMD for `Q4_0RS`/`Q4_0RSI`/`Q8_0`, strip-chunked 2-row x B-col unpack-once `gemvb` (eliminating the `B=9` cliff), fixed `exp512` underflow (`-INFINITY` for `x <= -88.03f`), added Cephes `exp256`/`silu256`, 2-pass row-major fused `gdn_step`, SoA SIMD `conv1d_update`, 6x-less-Vcache `attention_heads_kv`, zero-GEMV `gdn_replay_prefix` spec rollback, compacted `L_FULL=16` lazy FP16 KV and `L_LIN=48` GDN state, aliased `B_arena` block scratch, -95.8% static BSS (`35.34 -> 1.48 MiB`), and `CWEN_STREAM` weight streaming.
+- **v0.3.0**: Single-region fused OpenMP layer dispatch (`qkv+z+a+b`, `wq+wk+wv`, `gate+up+silu`) + inline residual add (`ssm_out`, `wo`, `ffn_down`), CWENR v4 AVX2 vectorized `f16` scale loads, opt-in `CWEN_FAST_INT8=1` (`vpmaddubsw`/`vpmaddwd` AVX2, `vpdpbusd` AVX-512 VNNI), L1d-resident `Bc=64` online tiled Flash-style attention softmax (0 B `Attn_ag`), and `CWEN_KV_Q8=1` lazy quantized KV (-93.4% vs FP32).
+- **v0.4.0**: `CWEN_SREC_F16=1` (72 vs 144 MiB `Srec`/`SnapS`, `SNAP pair` 27.17 ms = 4.95x vs v0.1.0), sub-block `CWEN_STREAM=1` + 4k-row `lm_head` strips (**141.3-144.6 MiB** full 27B Peak RSS, -92.8% vs v0.1.0), and full-model `CWEN_FAST_INT8=1` covering `Q4_1` (`ffn_down`), `Q5_K` (`ssm_out`), and batched `gemvb`.
+- **v0.5.0**: `Q8_K` 256-weight integer superblock dot products for `Q6_K` (`output.weight`: 701.9 -> 98.2 ms at B=1, **16.98x** at B=16) and `Q5_K` (`ssm_out`: 22.0 -> 3.76 ms at B=1) plus 4-row `Q4_0`/`Q4_1` INT8 blocking. Warm-cache 2T 27B decode throughput jumped from **0.213 tok/s** (`v0.1.0`) to **0.348 tok/s** (1.63x, exact FP32), **0.593 tok/s** (2.78x, `FAST_INT8+SREC_F16+KV_Q8`, `cos = 0.999983`), and **0.434 tok/s** (2.03x faster than v0.1.0 resident) at **144.3 MiB Peak RSS** (`CWEN_STREAM=1`).
+
 ## 2026-08-26: repo hygiene sweep, and two bugs it turned up
 
 Audit of the tree against the shared agent rules. Most findings were hygiene,
