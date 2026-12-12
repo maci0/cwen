@@ -188,6 +188,7 @@ static int g_streaming;        /* effective weight streaming flag */
 typedef struct {
   int8_t qs[32];     /* symmetric int8 activations */
   float  d;          /* block scale = amax / 127.0f */
+  float  sum_y;      /* exact sum(x[0..31]) for Q4_1 / Q5_K min terms */
   float  dsum8;      /* -8.0f * d * sum(qs[0..31]) for Q4_0 */
   float  dsum32_lo;  /* -32.0f * d * sum(qs[0..15]) for Q6_K */
   float  dsum32_hi;  /* -32.0f * d * sum(qs[16..31]) for Q6_K */
@@ -210,6 +211,7 @@ static double Yarn_orig_max, Yarn_factor, Yarn_beta_fast=32.0, Yarn_beta_slow=1.
    contract (propose <= max_draft ids from history) without touching this
    machinery; see docs/DESIGN.md PR17. */
 #define SPEC_BMAX 16
+static block_q8_act Q8act_blk[SPEC_BMAX * MAX_Q8_ACT_BLK] __attribute__((aligned(64)));
 #define PF_CHUNK 8   /* prefill rows per batched pass (prefill_forward) */
 static int spec_enabled;
 static int Scfg_n_key = 16;     /* lookup key length (recent-match scan) */
@@ -2089,6 +2091,7 @@ quant_x_q8_0(const float *restrict src, block_q8_act *restrict dst, int n) {
     int32_t slo=hsum256_epi32(_mm256_add_epi32(i0,i1));
     int32_t shi=hsum256_epi32(_mm256_add_epi32(i2,i3));
     dst[b].d=d;
+    dst[b].sum_y=hsum256(_mm256_add_ps(_mm256_add_ps(v0,v1),_mm256_add_ps(v2,v3)));
     dst[b].dsum8=-8.0f*d*(float)(slo+shi);
     dst[b].dsum32_lo=-32.0f*d*(float)slo;
     dst[b].dsum32_hi=-32.0f*d*(float)shi;
@@ -2096,8 +2099,8 @@ quant_x_q8_0(const float *restrict src, block_q8_act *restrict dst, int n) {
 #else
   for(int b=0;b<nb;b++){
     const float *xx=src+(size_t)b*QK4;
-    float amax=0.0f;
-    for(int j=0;j<QK4;j++){ float a=fabsf(xx[j]); if(a>amax) amax=a; }
+    float amax=0.0f, sy=0.0f;
+    for(int j=0;j<QK4;j++){ sy+=xx[j]; float a=fabsf(xx[j]); if(a>amax) amax=a; }
     float d=amax*(1.0f/127.0f);
     float id=(amax>0.0f)?(127.0f/amax):0.0f;
     int32_t slo=0, shi=0;
@@ -2112,11 +2115,18 @@ quant_x_q8_0(const float *restrict src, block_q8_act *restrict dst, int n) {
       dst[b].qs[j]=(int8_t)q; shi+=q;
     }
     dst[b].d=d;
+    dst[b].sum_y=sy;
     dst[b].dsum8=-8.0f*d*(float)(slo+shi);
     dst[b].dsum32_lo=-32.0f*d*(float)slo;
     dst[b].dsum32_hi=-32.0f*d*(float)shi;
   }
 #endif
+}
+
+static inline void
+quant_x_q8_0_blk(const float *restrict X, int xs, block_q8_act *restrict dst, int K, int B) {
+  int nb=K/QK4;
+  for(int b=0;b<B;b++) quant_x_q8_0(X+(size_t)b*xs, dst+(size_t)b*nb, K);
 }
 
 static float __attribute__((hot))
@@ -2438,17 +2448,298 @@ dot_q4_0rsi_q8(const uint8_t *restrict qsab, const uint16_t *restrict scab,
 #endif
 }
 
+static void __attribute__((hot))
+dot_q4_0rsi_2row_q8(const uint8_t *restrict qsab0, const uint16_t *restrict scab0,
+                    const uint8_t *restrict qsab1, const uint16_t *restrict scab1,
+                    int side, const block_q8_act *restrict qx, int nb,
+                    float *restrict o0, float *restrict o1) {
+#if defined(__AVX2__)
+  __m256 a0=_mm256_setzero_ps(), a1=_mm256_setzero_ps();
+  __m256 b0=_mm256_setzero_ps(), b1=_mm256_setzero_ps();
+  float bias0=0.0f, bias1=0.0f;
+  const __m256i m0f=_mm256_set1_epi8(0x0f), ones16=_mm256_set1_epi16(1);
+  int pf=CWEN_PREFETCH>0?CWEN_PREFETCH:4;
+  int i=0;
+  for(;i+1<nb;i+=2){
+    if(i+pf<nb){
+      __builtin_prefetch(qsab0+(size_t)(i+pf)*32,0,0);
+      __builtin_prefetch(qsab1+(size_t)(i+pf)*32,0,0);
+    }
+    {
+      __m256i qv=_mm256_loadu_si256((const __m256i*)qx[i].qs);
+      float dx=qx[i].d, ds8=qx[i].dsum8;
+      float d0=f16_fast(scab0[2*i+side]), d1=f16_fast(scab1[2*i+side]);
+      __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qsab0+(size_t)i*32+(size_t)side*16)),m0f);
+      __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qsab1+(size_t)i*32+(size_t)side*16)),m0f);
+      a0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,qv,ones16)),_mm256_set1_ps(d0*dx),a0);
+      b0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,qv,ones16)),_mm256_set1_ps(d1*dx),b0);
+      bias0+=d0*ds8; bias1+=d1*ds8;
+    }
+    {
+      __m256i qv=_mm256_loadu_si256((const __m256i*)qx[i+1].qs);
+      float dx=qx[i+1].d, ds8=qx[i+1].dsum8;
+      float d0=f16_fast(scab0[2*(i+1)+side]), d1=f16_fast(scab1[2*(i+1)+side]);
+      __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qsab0+(size_t)(i+1)*32+(size_t)side*16)),m0f);
+      __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qsab1+(size_t)(i+1)*32+(size_t)side*16)),m0f);
+      a1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,qv,ones16)),_mm256_set1_ps(d0*dx),a1);
+      b1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,qv,ones16)),_mm256_set1_ps(d1*dx),b1);
+      bias0+=d0*ds8; bias1+=d1*ds8;
+    }
+  }
+  for(;i<nb;i++){
+    __m256i qv=_mm256_loadu_si256((const __m256i*)qx[i].qs);
+    float dx=qx[i].d, ds8=qx[i].dsum8;
+    float d0=f16_fast(scab0[2*i+side]), d1=f16_fast(scab1[2*i+side]);
+    __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qsab0+(size_t)i*32+(size_t)side*16)),m0f);
+    __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qsab1+(size_t)i*32+(size_t)side*16)),m0f);
+    a0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,qv,ones16)),_mm256_set1_ps(d0*dx),a0);
+    b0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,qv,ones16)),_mm256_set1_ps(d1*dx),b0);
+    bias0+=d0*ds8; bias1+=d1*ds8;
+  }
+  *o0=hsum256(_mm256_add_ps(a0,a1))+bias0;
+  *o1=hsum256(_mm256_add_ps(b0,b1))+bias1;
+#else
+  *o0=dot_q4_0rsi_q8(qsab0,scab0,side,qx,nb);
+  *o1=dot_q4_0rsi_q8(qsab1,scab1,side,qx,nb);
+#endif
+}
+
+static float __attribute__((hot))
+dot_q4_1_q8(const block_q4_1 *restrict w, const block_q8_act *restrict qx, int nb) {
+#if defined(__AVX2__)
+  __m256 a0=_mm256_setzero_ps(), a1=_mm256_setzero_ps();
+  float ms=0.0f;
+  const __m256i m0f=_mm256_set1_epi8(0x0f), ones16=_mm256_set1_epi16(1);
+  int pf=CWEN_PREFETCH>0?CWEN_PREFETCH:4;
+  int i=0;
+  for(;i+1<nb;i+=2){
+    if(i+pf<nb) __builtin_prefetch(w+i+pf,0,0);
+    {
+      __m256i u=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)w[i].qs),m0f);
+      __m256i qv=_mm256_loadu_si256((const __m256i*)qx[i].qs);
+      a0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),
+                         _mm256_set1_ps(f16_fast(w[i].d)*qx[i].d),a0);
+      ms+=f16_fast(w[i].m)*qx[i].sum_y;
+    }
+    {
+      __m256i u=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)w[i+1].qs),m0f);
+      __m256i qv=_mm256_loadu_si256((const __m256i*)qx[i+1].qs);
+      a1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),
+                         _mm256_set1_ps(f16_fast(w[i+1].d)*qx[i+1].d),a1);
+      ms+=f16_fast(w[i+1].m)*qx[i+1].sum_y;
+    }
+  }
+  for(;i<nb;i++){
+    __m256i u=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)w[i].qs),m0f);
+    __m256i qv=_mm256_loadu_si256((const __m256i*)qx[i].qs);
+    a0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),
+                       _mm256_set1_ps(f16_fast(w[i].d)*qx[i].d),a0);
+    ms+=f16_fast(w[i].m)*qx[i].sum_y;
+  }
+  return hsum256(_mm256_add_ps(a0,a1))+ms;
+#else
+  float sum=0.0f;
+  for(int i=0;i<nb;i++){
+    int32_t s=0;
+    for(int j=0;j<16;j++){
+      s+=(int32_t)(w[i].qs[j]&0x0f)*(int32_t)qx[i].qs[j];
+      s+=(int32_t)(w[i].qs[j]>>4)*(int32_t)qx[i].qs[j+16];
+    }
+    sum+=f16_fast(w[i].d)*qx[i].d*(float)s+f16_fast(w[i].m)*qx[i].sum_y;
+  }
+  return sum;
+#endif
+}
+
+static void __attribute__((hot))
+dot_q4_1_2row_q8(const block_q4_1 *restrict w0, const block_q4_1 *restrict w1,
+                 const block_q8_act *restrict qx, int nb,
+                 float *restrict o0, float *restrict o1) {
+#if defined(__AVX2__)
+  __m256 a0=_mm256_setzero_ps(), a1=_mm256_setzero_ps();
+  __m256 b0=_mm256_setzero_ps(), b1=_mm256_setzero_ps();
+  float ms0=0.0f, ms1=0.0f;
+  const __m256i m0f=_mm256_set1_epi8(0x0f), ones16=_mm256_set1_epi16(1);
+  int pf=CWEN_PREFETCH>0?CWEN_PREFETCH:4;
+  int i=0;
+  for(;i+1<nb;i+=2){
+    if(i+pf<nb){ __builtin_prefetch(w0+i+pf,0,0); __builtin_prefetch(w1+i+pf,0,0); }
+    {
+      __m256i qv=_mm256_loadu_si256((const __m256i*)qx[i].qs);
+      float dx=qx[i].d, sy=qx[i].sum_y;
+      __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)w0[i].qs),m0f);
+      __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)w1[i].qs),m0f);
+      a0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,qv,ones16)),_mm256_set1_ps(f16_fast(w0[i].d)*dx),a0);
+      b0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,qv,ones16)),_mm256_set1_ps(f16_fast(w1[i].d)*dx),b0);
+      ms0+=f16_fast(w0[i].m)*sy; ms1+=f16_fast(w1[i].m)*sy;
+    }
+    {
+      __m256i qv=_mm256_loadu_si256((const __m256i*)qx[i+1].qs);
+      float dx=qx[i+1].d, sy=qx[i+1].sum_y;
+      __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)w0[i+1].qs),m0f);
+      __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)w1[i+1].qs),m0f);
+      a1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,qv,ones16)),_mm256_set1_ps(f16_fast(w0[i+1].d)*dx),a1);
+      b1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,qv,ones16)),_mm256_set1_ps(f16_fast(w1[i+1].d)*dx),b1);
+      ms0+=f16_fast(w0[i+1].m)*sy; ms1+=f16_fast(w1[i+1].m)*sy;
+    }
+  }
+  for(;i<nb;i++){
+    __m256i qv=_mm256_loadu_si256((const __m256i*)qx[i].qs);
+    float dx=qx[i].d, sy=qx[i].sum_y;
+    __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)w0[i].qs),m0f);
+    __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)w1[i].qs),m0f);
+    a0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,qv,ones16)),_mm256_set1_ps(f16_fast(w0[i].d)*dx),a0);
+    b0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,qv,ones16)),_mm256_set1_ps(f16_fast(w1[i].d)*dx),b0);
+    ms0+=f16_fast(w0[i].m)*sy; ms1+=f16_fast(w1[i].m)*sy;
+  }
+  *o0=hsum256(_mm256_add_ps(a0,a1))+ms0;
+  *o1=hsum256(_mm256_add_ps(b0,b1))+ms1;
+#else
+  *o0=dot_q4_1_q8(w0,qx,nb); *o1=dot_q4_1_q8(w1,qx,nb);
+#endif
+}
+
+#if defined(__AVX2__)
+static inline __m256i q5_unpack_lo_u8_256(__m256i l, __m256i qhv, __m256i m0f, __m256i m01) {
+  return _mm256_or_si256(_mm256_and_si256(l,m0f),
+                         _mm256_slli_epi16(_mm256_and_si256(qhv,m01),4));
+}
+static inline __m256i q5_unpack_hi_u8_256(__m256i l, __m256i qhv, __m256i m0f, __m256i m02) {
+  return _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(l,4),m0f),
+                         _mm256_slli_epi16(_mm256_and_si256(qhv,m02),3));
+}
+#endif
+
+static float __attribute__((hot))
+dot_q5_K_q8(const block_q5_K *restrict w, const block_q8_act *restrict qx, int n) {
+  assert(n%QK_K==0);
+#if defined(__AVX2__)
+  __m256 a0=_mm256_setzero_ps(), a1=_mm256_setzero_ps();
+  float ms=0.0f;
+  const __m256i m0f=_mm256_set1_epi8(0x0f), m01=_mm256_set1_epi8(0x01), m02=_mm256_set1_epi8(0x02);
+  const __m256i ones16=_mm256_set1_epi16(1);
+  const block_q8_act *qb=qx;
+  for(int i=0,nb=n/QK_K;i<nb;i++){
+    const float d=f16_fast(w[i].d), mn=f16_fast(w[i].dmin);
+    const uint8_t *ql=w[i].qs;
+    __m256i qhv=_mm256_loadu_si256((const __m256i*)w[i].qh);
+    __builtin_prefetch(w+i+1,0,0);
+    for(int is=0;is<8;is+=2){
+      uint8_t sc, m;
+      __m256i lv=_mm256_loadu_si256((const __m256i*)ql);
+      get_scale_min_k4(is+0,w[i].scales,&sc,&m);
+      __m256i u0=q5_unpack_lo_u8_256(lv,qhv,m0f,m01);
+      __m256i qv0=_mm256_loadu_si256((const __m256i*)qb[0].qs);
+      a0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,qv0,ones16)),
+                         _mm256_set1_ps(d*(float)sc*qb[0].d),a0);
+      ms-=mn*(float)m*qb[0].sum_y;
+      get_scale_min_k4(is+1,w[i].scales,&sc,&m);
+      __m256i u1=q5_unpack_hi_u8_256(lv,qhv,m0f,m02);
+      __m256i qv1=_mm256_loadu_si256((const __m256i*)qb[1].qs);
+      a1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,qv1,ones16)),
+                         _mm256_set1_ps(d*(float)sc*qb[1].d),a1);
+      ms-=mn*(float)m*qb[1].sum_y;
+      qhv=_mm256_srli_epi16(qhv,2);
+      ql+=32; qb+=2;
+    }
+  }
+  return hsum256(_mm256_add_ps(a0,a1))+ms;
+#else
+  float sum=0.0f; const block_q8_act *qb=qx;
+  for(int i=0,nb=n/QK_K;i<nb;i++){
+    float d=f16_fast(w[i].d), mn=f16_fast(w[i].dmin);
+    const uint8_t *ql=w[i].qs, *qh=w[i].qh;
+    uint8_t u1=1, u2=2;
+    for(int is=0;is<8;is+=2){
+      uint8_t sc, m;
+      get_scale_min_k4(is+0,w[i].scales,&sc,&m);
+      int32_t s0=0;
+      for(int l=0;l<32;l++){
+        uint8_t q5=(uint8_t)((ql[l]&0x0f)|((qh[l]&u1)?16:0));
+        s0+=(int32_t)q5*(int32_t)qb[0].qs[l];
+      }
+      sum+=d*(float)sc*qb[0].d*(float)s0-mn*(float)m*qb[0].sum_y;
+      get_scale_min_k4(is+1,w[i].scales,&sc,&m);
+      int32_t s1=0;
+      for(int l=0;l<32;l++){
+        uint8_t q5=(uint8_t)((ql[l]>>4)|((qh[l]&u2)?16:0));
+        s1+=(int32_t)q5*(int32_t)qb[1].qs[l];
+      }
+      sum+=d*(float)sc*qb[1].d*(float)s1-mn*(float)m*qb[1].sum_y;
+      ql+=32; qb+=2; u1=(uint8_t)(u1<<2); u2=(uint8_t)(u2<<2);
+    }
+  }
+  return sum;
+#endif
+}
+
+static void __attribute__((hot))
+dot_q5_K_2row_q8(const block_q5_K *restrict w0, const block_q5_K *restrict w1,
+                 const block_q8_act *restrict qx, int n,
+                 float *restrict o0, float *restrict o1) {
+  assert(n%QK_K==0);
+#if defined(__AVX2__)
+  __m256 a0=_mm256_setzero_ps(), a1=_mm256_setzero_ps();
+  __m256 b0=_mm256_setzero_ps(), b1=_mm256_setzero_ps();
+  float ms0=0.0f, ms1=0.0f;
+  const __m256i m0f=_mm256_set1_epi8(0x0f), m01=_mm256_set1_epi8(0x01), m02=_mm256_set1_epi8(0x02);
+  const __m256i ones16=_mm256_set1_epi16(1);
+  const block_q8_act *qb=qx;
+  for(int i=0,nb=n/QK_K;i<nb;i++){
+    const float d0=f16_fast(w0[i].d), mn0=f16_fast(w0[i].dmin);
+    const float d1=f16_fast(w1[i].d), mn1=f16_fast(w1[i].dmin);
+    const uint8_t *ql0=w0[i].qs, *ql1=w1[i].qs;
+    __m256i qh0=_mm256_loadu_si256((const __m256i*)w0[i].qh);
+    __m256i qh1=_mm256_loadu_si256((const __m256i*)w1[i].qh);
+    __builtin_prefetch(w0+i+1,0,0); __builtin_prefetch(w1+i+1,0,0);
+    for(int is=0;is<8;is+=2){
+      uint8_t s0, m0, s1, m1;
+      __m256i l0=_mm256_loadu_si256((const __m256i*)ql0);
+      __m256i l1=_mm256_loadu_si256((const __m256i*)ql1);
+      {
+        __m256i qv=_mm256_loadu_si256((const __m256i*)qb[0].qs);
+        float dx=qb[0].d, sy=qb[0].sum_y;
+        get_scale_min_k4(is+0,w0[i].scales,&s0,&m0);
+        get_scale_min_k4(is+0,w1[i].scales,&s1,&m1);
+        __m256i u0=q5_unpack_lo_u8_256(l0,qh0,m0f,m01);
+        __m256i u1=q5_unpack_lo_u8_256(l1,qh1,m0f,m01);
+        a0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,qv,ones16)),_mm256_set1_ps(d0*(float)s0*dx),a0);
+        b0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,qv,ones16)),_mm256_set1_ps(d1*(float)s1*dx),b0);
+        ms0-=mn0*(float)m0*sy; ms1-=mn1*(float)m1*sy;
+      }
+      {
+        __m256i qv=_mm256_loadu_si256((const __m256i*)qb[1].qs);
+        float dx=qb[1].d, sy=qb[1].sum_y;
+        get_scale_min_k4(is+1,w0[i].scales,&s0,&m0);
+        get_scale_min_k4(is+1,w1[i].scales,&s1,&m1);
+        __m256i u0=q5_unpack_hi_u8_256(l0,qh0,m0f,m02);
+        __m256i u1=q5_unpack_hi_u8_256(l1,qh1,m0f,m02);
+        a1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,qv,ones16)),_mm256_set1_ps(d0*(float)s0*dx),a1);
+        b1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,qv,ones16)),_mm256_set1_ps(d1*(float)s1*dx),b1);
+        ms0-=mn0*(float)m0*sy; ms1-=mn1*(float)m1*sy;
+      }
+      qh0=_mm256_srli_epi16(qh0,2); qh1=_mm256_srli_epi16(qh1,2);
+      ql0+=32; ql1+=32; qb+=2;
+    }
+  }
+  *o0=hsum256(_mm256_add_ps(a0,a1))+ms0;
+  *o1=hsum256(_mm256_add_ps(b0,b1))+ms1;
+#else
+  *o0=dot_q5_K_q8(w0,qx,n); *o1=dot_q5_K_q8(w1,qx,n);
+#endif
+}
+
 #if defined(__AVX2__)
 static inline void q6k_u8_step_avx2(__m256i u, __m256i qv, __m256i ones16,
-                                    int8_t sc0, int8_t sc1, float d,
+                                    int8_t sc0, int8_t sc1,
                                     const block_q8_act *qb,
                                     __m256 *acc, float *bias) {
   __m256i p32=u8_i8_dot32_i32(u,qv,ones16);
   __m256i vsc=_mm256_set_epi32((int)sc1,(int)sc1,(int)sc1,(int)sc1,
                                (int)sc0,(int)sc0,(int)sc0,(int)sc0);
   *acc=_mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_mullo_epi32(p32,vsc)),
-                       _mm256_set1_ps(d*qb->d),*acc);
-  *bias+=d*((float)sc0*qb->dsum32_lo+(float)sc1*qb->dsum32_hi);
+                       _mm256_set1_ps(qb->d),*acc);
+  *bias+=(float)sc0*qb->dsum32_lo+(float)sc1*qb->dsum32_hi;
 }
 #endif
 
@@ -2456,8 +2747,7 @@ static float __attribute__((hot))
 dot_q6_K_q8(const block_q6_K *restrict w, const block_q8_act *restrict qx, int n) {
   assert(n%QK_K==0);
 #if defined(__AVX2__)
-  __m256 a0=_mm256_setzero_ps(), a1=_mm256_setzero_ps();
-  float bias=0.0f;
+  float total=0.0f;
   const __m256i m0f=_mm256_set1_epi8(0x0f), m03=_mm256_set1_epi8(0x03);
   const __m256i ones16=_mm256_set1_epi16(1);
   const block_q8_act *qb=qx;
@@ -2465,6 +2755,8 @@ dot_q6_K_q8(const block_q6_K *restrict w, const block_q8_act *restrict qx, int n
     const float d=f16_fast(w[i].d);
     const uint8_t *ql=w[i].ql, *qh=w[i].qh; const int8_t *sc=w[i].scales;
     __builtin_prefetch(w+i+1,0,0);
+    __m256 a0=_mm256_setzero_ps(), a1=_mm256_setzero_ps();
+    float bias=0.0f;
     for(int half=0;half<2;half++){
       __m256i ql0=_mm256_loadu_si256((const __m256i*)ql);
       __m256i ql1=_mm256_loadu_si256((const __m256i*)(ql+32));
@@ -2473,14 +2765,15 @@ dot_q6_K_q8(const block_q6_K *restrict w, const block_q8_act *restrict qx, int n
       __m256i u2=_mm256_or_si256(_mm256_and_si256(ql1,m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(qhv,2),m03),4));
       __m256i u3=_mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(ql0,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(qhv,4),m03),4));
       __m256i u4=_mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(ql1,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(qhv,6),m03),4));
-      q6k_u8_step_avx2(u1,_mm256_loadu_si256((const __m256i*)qb[0].qs),ones16,sc[0],sc[1],d,qb+0,&a0,&bias);
-      q6k_u8_step_avx2(u2,_mm256_loadu_si256((const __m256i*)qb[1].qs),ones16,sc[2],sc[3],d,qb+1,&a1,&bias);
-      q6k_u8_step_avx2(u3,_mm256_loadu_si256((const __m256i*)qb[2].qs),ones16,sc[4],sc[5],d,qb+2,&a0,&bias);
-      q6k_u8_step_avx2(u4,_mm256_loadu_si256((const __m256i*)qb[3].qs),ones16,sc[6],sc[7],d,qb+3,&a1,&bias);
+      q6k_u8_step_avx2(u1,_mm256_loadu_si256((const __m256i*)qb[0].qs),ones16,sc[0],sc[1],qb+0,&a0,&bias);
+      q6k_u8_step_avx2(u2,_mm256_loadu_si256((const __m256i*)qb[1].qs),ones16,sc[2],sc[3],qb+1,&a1,&bias);
+      q6k_u8_step_avx2(u3,_mm256_loadu_si256((const __m256i*)qb[2].qs),ones16,sc[4],sc[5],qb+2,&a0,&bias);
+      q6k_u8_step_avx2(u4,_mm256_loadu_si256((const __m256i*)qb[3].qs),ones16,sc[6],sc[7],qb+3,&a1,&bias);
       qb+=4; ql+=64; qh+=32; sc+=8;
     }
+    total+=d*(hsum256(_mm256_add_ps(a0,a1))+bias);
   }
-  return hsum256(_mm256_add_ps(a0,a1))+bias;
+  return total;
 #else
   float sum=0.0f; const block_q8_act *qb=qx;
   for(int i=0,nb=n/QK_K;i<nb;i++){
@@ -2511,9 +2804,7 @@ dot_q6_K_2row_q8(const block_q6_K *restrict w0, const block_q6_K *restrict w1,
                  float *restrict o0, float *restrict o1) {
   assert(n%QK_K==0);
 #if defined(__AVX2__)
-  __m256 a0=_mm256_setzero_ps(), a1=_mm256_setzero_ps();
-  __m256 b0=_mm256_setzero_ps(), b1=_mm256_setzero_ps();
-  float bias0=0.0f, bias1=0.0f;
+  float total0=0.0f, total1=0.0f;
   const __m256i m0f=_mm256_set1_epi8(0x0f), m03=_mm256_set1_epi8(0x03);
   const __m256i ones16=_mm256_set1_epi16(1);
   const block_q8_act *qb=qx;
@@ -2522,6 +2813,9 @@ dot_q6_K_2row_q8(const block_q6_K *restrict w0, const block_q6_K *restrict w1,
     const uint8_t *ql0=w0[i].ql, *qh0=w0[i].qh; const int8_t *sc0=w0[i].scales;
     const uint8_t *ql1=w1[i].ql, *qh1=w1[i].qh; const int8_t *sc1=w1[i].scales;
     __builtin_prefetch(w0+i+1,0,0); __builtin_prefetch(w1+i+1,0,0);
+    __m256 a0=_mm256_setzero_ps(), a1=_mm256_setzero_ps();
+    __m256 b0=_mm256_setzero_ps(), b1=_mm256_setzero_ps();
+    float bias0=0.0f, bias1=0.0f;
     for(int half=0;half<2;half++){
       __m256i q0a=_mm256_loadu_si256((const __m256i*)ql0), q0b=_mm256_loadu_si256((const __m256i*)(ql0+32));
       __m256i h0v=_mm256_loadu_si256((const __m256i*)qh0);
@@ -2529,22 +2823,24 @@ dot_q6_K_2row_q8(const block_q6_K *restrict w0, const block_q6_K *restrict w1,
       __m256i h1v=_mm256_loadu_si256((const __m256i*)qh1);
       __m256i qv;
       qv=_mm256_loadu_si256((const __m256i*)qb[0].qs);
-      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(q0a,m0f),_mm256_slli_epi16(_mm256_and_si256(h0v,m03),4)),qv,ones16,sc0[0],sc0[1],d0,qb+0,&a0,&bias0);
-      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(q1a,m0f),_mm256_slli_epi16(_mm256_and_si256(h1v,m03),4)),qv,ones16,sc1[0],sc1[1],d1,qb+0,&b0,&bias1);
+      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(q0a,m0f),_mm256_slli_epi16(_mm256_and_si256(h0v,m03),4)),qv,ones16,sc0[0],sc0[1],qb+0,&a0,&bias0);
+      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(q1a,m0f),_mm256_slli_epi16(_mm256_and_si256(h1v,m03),4)),qv,ones16,sc1[0],sc1[1],qb+0,&b0,&bias1);
       qv=_mm256_loadu_si256((const __m256i*)qb[1].qs);
-      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(q0b,m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h0v,2),m03),4)),qv,ones16,sc0[2],sc0[3],d0,qb+1,&a1,&bias0);
-      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(q1b,m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h1v,2),m03),4)),qv,ones16,sc1[2],sc1[3],d1,qb+1,&b1,&bias1);
+      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(q0b,m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h0v,2),m03),4)),qv,ones16,sc0[2],sc0[3],qb+1,&a1,&bias0);
+      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(q1b,m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h1v,2),m03),4)),qv,ones16,sc1[2],sc1[3],qb+1,&b1,&bias1);
       qv=_mm256_loadu_si256((const __m256i*)qb[2].qs);
-      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q0a,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h0v,4),m03),4)),qv,ones16,sc0[4],sc0[5],d0,qb+2,&a0,&bias0);
-      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q1a,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h1v,4),m03),4)),qv,ones16,sc1[4],sc1[5],d1,qb+2,&b0,&bias1);
+      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q0a,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h0v,4),m03),4)),qv,ones16,sc0[4],sc0[5],qb+2,&a0,&bias0);
+      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q1a,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h1v,4),m03),4)),qv,ones16,sc1[4],sc1[5],qb+2,&b0,&bias1);
       qv=_mm256_loadu_si256((const __m256i*)qb[3].qs);
-      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q0b,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h0v,6),m03),4)),qv,ones16,sc0[6],sc0[7],d0,qb+3,&a1,&bias0);
-      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q1b,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h1v,6),m03),4)),qv,ones16,sc1[6],sc1[7],d1,qb+3,&b1,&bias1);
+      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q0b,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h0v,6),m03),4)),qv,ones16,sc0[6],sc0[7],qb+3,&a1,&bias0);
+      q6k_u8_step_avx2(_mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q1b,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h1v,6),m03),4)),qv,ones16,sc1[6],sc1[7],qb+3,&b1,&bias1);
       qb+=4; ql0+=64; qh0+=32; sc0+=8; ql1+=64; qh1+=32; sc1+=8;
     }
+    total0+=d0*(hsum256(_mm256_add_ps(a0,a1))+bias0);
+    total1+=d1*(hsum256(_mm256_add_ps(b0,b1))+bias1);
   }
-  *o0=hsum256(_mm256_add_ps(a0,a1))+bias0;
-  *o1=hsum256(_mm256_add_ps(b0,b1))+bias1;
+  *o0=total0;
+  *o1=total1;
 #else
   *o0=dot_q6_K_q8(w0,qx,n); *o1=dot_q6_K_q8(w1,qx,n);
 #endif
@@ -2742,14 +3038,35 @@ gemv_impl(const Tensor *W, const float *restrict x, float *restrict y, int accum
     int side=W->pair_side;
     size_t rqs=q4rsi_row_qs(K), rsc=(size_t)nb*2;
     int fast=g_fast_int8 && nb<=MAX_Q8_ACT_BLK;
-    if(fast) quant_x_q8_0(x,Q8act,K);
+    if(fast){
+      quant_x_q8_0(x,Q8act,K);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(use_omp)
+#endif
+      for(int i=0;i<M;i+=2){
+        if(i+1<M){
+          if(i+pfd+1<M){
+            cwen_pf_w(qs+(size_t)(i+pfd)*rqs);
+            cwen_pf_w(qs+(size_t)(i+pfd+1)*rqs);
+          }
+          float r0=0.0f, r1=0.0f;
+          dot_q4_0rsi_2row_q8(qs+(size_t)i*rqs, sc+(size_t)i*rsc,
+                              qs+(size_t)(i+1)*rqs, sc+(size_t)(i+1)*rsc,
+                              side, Q8act, nb, &r0, &r1);
+          if(accum){ y[i]+=r0; y[i+1]+=r1; } else { y[i]=r0; y[i+1]=r1; }
+        } else {
+          float r0=dot_q4_0rsi_q8(qs+(size_t)i*rqs, sc+(size_t)i*rsc, side, Q8act, nb);
+          if(accum) y[i]+=r0; else y[i]=r0;
+        }
+      }
+      return;
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(use_omp)
 #endif
     for(int i=0;i<M;i++){
       if(i+pfd<M) cwen_pf_w(qs+(size_t)(i+pfd)*rqs);
-      float r0=fast?dot_q4_0rsi_q8(qs+(size_t)i*rqs, sc+(size_t)i*rsc, side, Q8act, nb)
-                   :dot_q4_0rsi(qs+(size_t)i*rqs, sc+(size_t)i*rsc, side, x, K);
+      float r0=dot_q4_0rsi(qs+(size_t)i*rqs, sc+(size_t)i*rsc, side, x, K);
       if(accum) y[i]+=r0; else y[i]=r0;
     }
     return;
@@ -2759,9 +3076,11 @@ gemv_impl(const Tensor *W, const float *restrict x, float *restrict y, int accum
     const block_q4_1 *base=(const block_q4_1*)W->data;
     size_t rb=row_bytes(T_Q4_1,K);
     int nblk=K/QK4;
+    int fast=g_fast_int8 && nblk<=MAX_Q8_ACT_BLK;
     float sy_buf[1024];
-    int use_sy=(nblk<=1024);
-    if(use_sy) compute_sy_buf(x,sy_buf,nblk);
+    int use_sy=(!fast && nblk<=1024);
+    if(fast) quant_x_q8_0(x,Q8act,K);
+    else if(use_sy) compute_sy_buf(x,sy_buf,nblk);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(use_omp)
 #endif
@@ -2772,11 +3091,13 @@ gemv_impl(const Tensor *W, const float *restrict x, float *restrict y, int accum
           cwen_pf_w((const char*)base+(size_t)(i+pfd+1)*rb);
         }
         float r0=0.0f, r1=0.0f;
-        if(use_sy) dot_q4_1_2row_sy(base+(size_t)i*nblk, base+(size_t)(i+1)*nblk, x, sy_buf, K, &r0, &r1);
+        if(fast) dot_q4_1_2row_q8(base+(size_t)i*nblk, base+(size_t)(i+1)*nblk, Q8act, nblk, &r0, &r1);
+        else if(use_sy) dot_q4_1_2row_sy(base+(size_t)i*nblk, base+(size_t)(i+1)*nblk, x, sy_buf, K, &r0, &r1);
         else dot_q4_1_2row(base+(size_t)i*nblk, base+(size_t)(i+1)*nblk, x, K, &r0, &r1);
         if(accum){ y[i]+=r0; y[i+1]+=r1; } else { y[i]=r0; y[i+1]=r1; }
       } else {
-        float r0=dot_q4_1(base+(size_t)i*nblk, x, K);
+        float r0=fast?dot_q4_1_q8(base+(size_t)i*nblk, Q8act, nblk)
+                     :dot_q4_1(base+(size_t)i*nblk, x, K);
         if(accum) y[i]+=r0; else y[i]=r0;
       }
     }
@@ -2814,9 +3135,11 @@ gemv_impl(const Tensor *W, const float *restrict x, float *restrict y, int accum
     size_t rb=row_bytes(T_Q5_K,K);
     int nblk=K/QK_K;
     int n32=K/32;
+    int fast=g_fast_int8 && n32<=MAX_Q8_ACT_BLK;
     float sy_buf[1024];
-    int use_sy=(n32<=1024);
-    if(use_sy) compute_sy_buf(x,sy_buf,n32);
+    int use_sy=(!fast && n32<=1024);
+    if(fast) quant_x_q8_0(x,Q8act,K);
+    else if(use_sy) compute_sy_buf(x,sy_buf,n32);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(use_omp)
 #endif
@@ -2827,11 +3150,13 @@ gemv_impl(const Tensor *W, const float *restrict x, float *restrict y, int accum
           cwen_pf_w((const char*)base+(size_t)(i+pfd+1)*rb);
         }
         float r0=0.0f, r1=0.0f;
-        if(use_sy) dot_q5_K_2row_sy(base+(size_t)i*nblk,base+(size_t)(i+1)*nblk,x,sy_buf,K,&r0,&r1);
+        if(fast) dot_q5_K_2row_q8(base+(size_t)i*nblk,base+(size_t)(i+1)*nblk,Q8act,K,&r0,&r1);
+        else if(use_sy) dot_q5_K_2row_sy(base+(size_t)i*nblk,base+(size_t)(i+1)*nblk,x,sy_buf,K,&r0,&r1);
         else { r0=dot_q5_K(base+(size_t)i*nblk,x,K); r1=dot_q5_K(base+(size_t)(i+1)*nblk,x,K); }
         if(accum){ y[i]+=r0; y[i+1]+=r1; } else { y[i]=r0; y[i+1]=r1; }
       } else {
-        float r0=dot_q5_K(base+(size_t)i*nblk,x,K);
+        float r0=fast?dot_q5_K_q8(base+(size_t)i*nblk,Q8act,K)
+                     :dot_q5_K(base+(size_t)i*nblk,x,K);
         if(accum) y[i]+=r0; else y[i]=r0;
       }
     }
@@ -3339,6 +3664,229 @@ dot_q6_2row_bcol(const block_q6_K *restrict x0, const block_q6_K *restrict x1,
 #endif
 }
 
+/* Unpack-once 2-row x B-col int8 Q4_0-family kernel (CWEN_FAST_INT8=1).
+   Uses vpmaddubsw+vpmaddwd (AVX2) or vpdpbusd (AVX-512 VNNI) via u8_i8_dot32_i32. */
+static inline __attribute__((always_inline)) void
+dot_q4_2row_bcol_q8(const uint8_t *restrict qs0, const uint16_t *restrict sc0,
+                    const uint8_t *restrict qs1, const uint16_t *restrict sc1,
+                    size_t qstr, size_t scstr,
+                    const block_q8_act *restrict qx, int nb,
+                    float *restrict Y0, int ys0, float *restrict Y1, int ys1, int B) {
+  __m256 a0[CWEN_BCOL_STRIP], a1[CWEN_BCOL_STRIP];
+  float bias0[CWEN_BCOL_STRIP], bias1[CWEN_BCOL_STRIP];
+  for(int b=0;b<B;b++){
+    a0[b]=_mm256_setzero_ps(); a1[b]=_mm256_setzero_ps();
+    bias0[b]=0.0f; bias1[b]=0.0f;
+  }
+  const __m256i m0f=_mm256_set1_epi8(0x0f), ones16=_mm256_set1_epi16(1);
+  int pf=CWEN_PREFETCH>0?CWEN_PREFETCH:4;
+  for(int i=0;i<nb;i++){
+    if(i+pf<nb){
+      __builtin_prefetch(qs0+(size_t)(i+pf)*qstr,0,0);
+      if(qstr!=32) __builtin_prefetch(qs1+(size_t)(i+pf)*qstr,0,0);
+    }
+    const __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qs0+(size_t)i*qstr)),m0f);
+    const __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qs1+(size_t)i*qstr)),m0f);
+    const float d0=f16_fast(sc0[(size_t)i*scstr]);
+    const float d1=f16_fast(sc1[(size_t)i*scstr]);
+#pragma GCC unroll 8
+    for(int b=0;b<B;b++){
+      const block_q8_act *qb=qx+(size_t)b*nb+i;
+      const __m256i qv=_mm256_loadu_si256((const __m256i*)qb->qs);
+      const float dx=qb->d, ds8=qb->dsum8;
+      a0[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,qv,ones16)),_mm256_set1_ps(d0*dx),a0[b]);
+      a1[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,qv,ones16)),_mm256_set1_ps(d1*dx),a1[b]);
+      bias0[b]+=d0*ds8; bias1[b]+=d1*ds8;
+    }
+  }
+  for(int b=0;b<B;b++){
+    Y0[(size_t)b*ys0]=hsum256(a0[b])+bias0[b];
+    Y1[(size_t)b*ys1]=hsum256(a1[b])+bias1[b];
+  }
+}
+
+/* Unpack-once 2-row x B-col int8 Q4_1 kernel (ffn_down, CWEN_FAST_INT8=1). */
+static inline __attribute__((always_inline)) void
+dot_q4_1_2row_bcol_q8(const block_q4_1 *restrict x0, const block_q4_1 *restrict x1,
+                      const block_q8_act *restrict qx, int nb,
+                      float *restrict Y, int ys, int B) {
+  __m256 a0[CWEN_BCOL_STRIP], a1[CWEN_BCOL_STRIP];
+  float ms0[CWEN_BCOL_STRIP], ms1[CWEN_BCOL_STRIP];
+  for(int b=0;b<B;b++){
+    a0[b]=_mm256_setzero_ps(); a1[b]=_mm256_setzero_ps();
+    ms0[b]=0.0f; ms1[b]=0.0f;
+  }
+  const __m256i m0f=_mm256_set1_epi8(0x0f), ones16=_mm256_set1_epi16(1);
+  int pf=CWEN_PREFETCH>0?CWEN_PREFETCH:4;
+  for(int i=0;i<nb;i++){
+    if(i+pf<nb){ __builtin_prefetch(x0+i+pf,0,0); __builtin_prefetch(x1+i+pf,0,0); }
+    const __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)x0[i].qs),m0f);
+    const __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)x1[i].qs),m0f);
+    const float d0=f16_fast(x0[i].d), m0=f16_fast(x0[i].m);
+    const float d1=f16_fast(x1[i].d), m1=f16_fast(x1[i].m);
+#pragma GCC unroll 8
+    for(int b=0;b<B;b++){
+      const block_q8_act *qb=qx+(size_t)b*nb+i;
+      const __m256i qv=_mm256_loadu_si256((const __m256i*)qb->qs);
+      const float dx=qb->d, sy=qb->sum_y;
+      a0[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,qv,ones16)),_mm256_set1_ps(d0*dx),a0[b]);
+      a1[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,qv,ones16)),_mm256_set1_ps(d1*dx),a1[b]);
+      ms0[b]+=m0*sy; ms1[b]+=m1*sy;
+    }
+  }
+  for(int b=0;b<B;b++){
+    Y[(size_t)b*ys+0]=hsum256(a0[b])+ms0[b];
+    Y[(size_t)b*ys+1]=hsum256(a1[b])+ms1[b];
+  }
+}
+
+/* Unpack-once 2-row x B-col int8 Q5_K kernel (ssm_out, CWEN_FAST_INT8=1). */
+static inline __attribute__((always_inline)) void
+dot_q5_K_2row_bcol_q8(const block_q5_K *restrict x0, const block_q5_K *restrict x1,
+                      const block_q8_act *restrict qx, int K,
+                      float *restrict Y, int ys, int B) {
+  __m256 a0[CWEN_BCOL_STRIP], a1[CWEN_BCOL_STRIP];
+  float ms0[CWEN_BCOL_STRIP], ms1[CWEN_BCOL_STRIP];
+  for(int b=0;b<B;b++){
+    a0[b]=_mm256_setzero_ps(); a1[b]=_mm256_setzero_ps();
+    ms0[b]=0.0f; ms1[b]=0.0f;
+  }
+  const __m256i m0f=_mm256_set1_epi8(0x0f), m01=_mm256_set1_epi8(0x01), m02=_mm256_set1_epi8(0x02);
+  const __m256i ones16=_mm256_set1_epi16(1);
+  const int n32=K/QK4;
+  int sb=0;
+  for(int i=0,nb=K/QK_K;i<nb;i++){
+    const float d0=f16_fast(x0[i].d), mn0=f16_fast(x0[i].dmin);
+    const float d1=f16_fast(x1[i].d), mn1=f16_fast(x1[i].dmin);
+    const uint8_t *ql0=x0[i].qs, *ql1=x1[i].qs;
+    __m256i qh0=_mm256_loadu_si256((const __m256i*)x0[i].qh);
+    __m256i qh1=_mm256_loadu_si256((const __m256i*)x1[i].qh);
+    __builtin_prefetch(x0+i+1,0,0); __builtin_prefetch(x1+i+1,0,0);
+    for(int is=0;is<8;is+=2){
+      uint8_t s0, m0, s1, m1;
+      const __m256i l0=_mm256_loadu_si256((const __m256i*)ql0);
+      const __m256i l1=_mm256_loadu_si256((const __m256i*)ql1);
+      {
+        get_scale_min_k4(is+0,x0[i].scales,&s0,&m0);
+        get_scale_min_k4(is+0,x1[i].scales,&s1,&m1);
+        const float ds0=d0*(float)s0, ds1=d1*(float)s1;
+        const float mm0=mn0*(float)m0, mm1=mn1*(float)m1;
+        const __m256i u0=q5_unpack_lo_u8_256(l0,qh0,m0f,m01);
+        const __m256i u1=q5_unpack_lo_u8_256(l1,qh1,m0f,m01);
+#pragma GCC unroll 8
+        for(int b=0;b<B;b++){
+          const block_q8_act *qb=qx+(size_t)b*n32+sb;
+          const __m256i qv=_mm256_loadu_si256((const __m256i*)qb->qs);
+          const float dx=qb->d, sy=qb->sum_y;
+          a0[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,qv,ones16)),_mm256_set1_ps(ds0*dx),a0[b]);
+          a1[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,qv,ones16)),_mm256_set1_ps(ds1*dx),a1[b]);
+          ms0[b]-=mm0*sy; ms1[b]-=mm1*sy;
+        }
+        sb++;
+      }
+      {
+        get_scale_min_k4(is+1,x0[i].scales,&s0,&m0);
+        get_scale_min_k4(is+1,x1[i].scales,&s1,&m1);
+        const float ds0=d0*(float)s0, ds1=d1*(float)s1;
+        const float mm0=mn0*(float)m0, mm1=mn1*(float)m1;
+        const __m256i u0=q5_unpack_hi_u8_256(l0,qh0,m0f,m02);
+        const __m256i u1=q5_unpack_hi_u8_256(l1,qh1,m0f,m02);
+#pragma GCC unroll 8
+        for(int b=0;b<B;b++){
+          const block_q8_act *qb=qx+(size_t)b*n32+sb;
+          const __m256i qv=_mm256_loadu_si256((const __m256i*)qb->qs);
+          const float dx=qb->d, sy=qb->sum_y;
+          a0[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,qv,ones16)),_mm256_set1_ps(ds0*dx),a0[b]);
+          a1[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,qv,ones16)),_mm256_set1_ps(ds1*dx),a1[b]);
+          ms0[b]-=mm0*sy; ms1[b]-=mm1*sy;
+        }
+        sb++;
+      }
+      qh0=_mm256_srli_epi16(qh0,2); qh1=_mm256_srli_epi16(qh1,2);
+      ql0+=32; ql1+=32;
+    }
+  }
+  for(int b=0;b<B;b++){
+    Y[(size_t)b*ys+0]=hsum256(a0[b])+ms0[b];
+    Y[(size_t)b*ys+1]=hsum256(a1[b])+ms1[b];
+  }
+}
+
+static inline __attribute__((always_inline)) void
+q6k_bcol_step_q8(__m256i u0, __m256i u1, __m256i ones16,
+                 int8_t sc0a, int8_t sc0b, int8_t sc1a, int8_t sc1b,
+                 const block_q8_act *restrict qx,
+                 int n32, int sb, __m256 *s0, __m256 *s1,
+                 float *bias0, float *bias1, int B) {
+  const __m256i vsc0=_mm256_set_epi32((int)sc0b,(int)sc0b,(int)sc0b,(int)sc0b,
+                                      (int)sc0a,(int)sc0a,(int)sc0a,(int)sc0a);
+  const __m256i vsc1=_mm256_set_epi32((int)sc1b,(int)sc1b,(int)sc1b,(int)sc1b,
+                                      (int)sc1a,(int)sc1a,(int)sc1a,(int)sc1a);
+#pragma GCC unroll 8
+  for(int b=0;b<B;b++){
+    const block_q8_act *qb=qx+(size_t)b*n32+sb;
+    const __m256i qv=_mm256_loadu_si256((const __m256i*)qb->qs);
+    const __m256 vdx=_mm256_set1_ps(qb->d);
+    s0[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_mullo_epi32(u8_i8_dot32_i32(u0,qv,ones16),vsc0)),vdx,s0[b]);
+    s1[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_mullo_epi32(u8_i8_dot32_i32(u1,qv,ones16),vsc1)),vdx,s1[b]);
+    bias0[b]+=(float)sc0a*qb->dsum32_lo+(float)sc0b*qb->dsum32_hi;
+    bias1[b]+=(float)sc1a*qb->dsum32_lo+(float)sc1b*qb->dsum32_hi;
+  }
+}
+
+/* Unpack-once 2-row x B-col int8 Q6_K kernel (output.weight, CWEN_FAST_INT8=1).
+   Two-level per-superblock summation matches dot_q6_K_2row_q8 within < 1e-4. */
+static inline __attribute__((always_inline)) void
+dot_q6_K_2row_bcol_q8(const block_q6_K *restrict x0, const block_q6_K *restrict x1,
+                      const block_q8_act *restrict qx, int K,
+                      float *restrict Y, int ys, int B) {
+  float a0[CWEN_BCOL_STRIP], a1[CWEN_BCOL_STRIP];
+  for(int b=0;b<B;b++){ a0[b]=0.0f; a1[b]=0.0f; }
+  const __m256i m0f=_mm256_set1_epi8(0x0f), m03=_mm256_set1_epi8(0x03);
+  const __m256i ones16=_mm256_set1_epi16(1);
+  const int n32=K/QK4;
+  int sb=0;
+  for(int i=0,nb=K/QK_K;i<nb;i++){
+    const float d0=f16_fast(x0[i].d), d1=f16_fast(x1[i].d);
+    const uint8_t *ql0=x0[i].ql, *qh0=x0[i].qh; const int8_t *sc0=x0[i].scales;
+    const uint8_t *ql1=x1[i].ql, *qh1=x1[i].qh; const int8_t *sc1=x1[i].scales;
+    __builtin_prefetch(x0+i+1,0,0); __builtin_prefetch(x1+i+1,0,0);
+    __m256 s0[CWEN_BCOL_STRIP], s1[CWEN_BCOL_STRIP];
+    float bias0[CWEN_BCOL_STRIP], bias1[CWEN_BCOL_STRIP];
+    for(int b=0;b<B;b++){
+      s0[b]=_mm256_setzero_ps(); s1[b]=_mm256_setzero_ps();
+      bias0[b]=0.0f; bias1[b]=0.0f;
+    }
+    for(int half=0;half<2;half++){
+      const __m256i q0a=_mm256_loadu_si256((const __m256i*)ql0), q0b=_mm256_loadu_si256((const __m256i*)(ql0+32));
+      const __m256i h0v=_mm256_loadu_si256((const __m256i*)qh0);
+      const __m256i q1a=_mm256_loadu_si256((const __m256i*)ql1), q1b=_mm256_loadu_si256((const __m256i*)(ql1+32));
+      const __m256i h1v=_mm256_loadu_si256((const __m256i*)qh1);
+      q6k_bcol_step_q8(_mm256_or_si256(_mm256_and_si256(q0a,m0f),_mm256_slli_epi16(_mm256_and_si256(h0v,m03),4)),
+                       _mm256_or_si256(_mm256_and_si256(q1a,m0f),_mm256_slli_epi16(_mm256_and_si256(h1v,m03),4)),
+                       ones16,sc0[0],sc0[1],sc1[0],sc1[1],qx,n32,sb+0,s0,s1,bias0,bias1,B);
+      q6k_bcol_step_q8(_mm256_or_si256(_mm256_and_si256(q0b,m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h0v,2),m03),4)),
+                       _mm256_or_si256(_mm256_and_si256(q1b,m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h1v,2),m03),4)),
+                       ones16,sc0[2],sc0[3],sc1[2],sc1[3],qx,n32,sb+1,s0,s1,bias0,bias1,B);
+      q6k_bcol_step_q8(_mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q0a,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h0v,4),m03),4)),
+                       _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q1a,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h1v,4),m03),4)),
+                       ones16,sc0[4],sc0[5],sc1[4],sc1[5],qx,n32,sb+2,s0,s1,bias0,bias1,B);
+      q6k_bcol_step_q8(_mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q0b,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h0v,6),m03),4)),
+                       _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q1b,4),m0f),_mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(h1v,6),m03),4)),
+                       ones16,sc0[6],sc0[7],sc1[6],sc1[7],qx,n32,sb+3,s0,s1,bias0,bias1,B);
+      sb+=4; ql0+=64; qh0+=32; sc0+=8; ql1+=64; qh1+=32; sc1+=8;
+    }
+    for(int b=0;b<B;b++){
+      a0[b]+=d0*(hsum256(s0[b])+bias0[b]);
+      a1[b]+=d1*(hsum256(s1[b])+bias1[b]);
+    }
+  }
+  for(int b=0;b<B;b++){
+    Y[(size_t)b*ys+0]=a0[b];
+    Y[(size_t)b*ys+1]=a1[b];
+  }
+}
+
 /* Strip-chunking dispatch macro: chunks any B>=2 in strips of CWEN_BCOL_STRIP
    inside the row loop so weight rows stay L1d-hot and B=9 never falls off a cliff. */
 #if defined(CWEN_AVX512)
@@ -3384,6 +3932,30 @@ gemvb(const Tensor *Wt, const float *X, int xs, float *Y, int ys, int B) {
     const block_q4_0 *base=(const block_q4_0*)Wt->data;
     int nb=K/QK4;
     size_t rb=row_bytes(T_Q4_0,K);
+    if(g_fast_int8 && nb<=MAX_Q8_ACT_BLK && B<=SPEC_BMAX){
+      quant_x_q8_0_blk(X,xs,Q8act_blk,K,B);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(use_omp)
+#endif
+      for(int i=0;i<M;i+=2){
+        if(i+1<M){
+          if(i+pfd+1<M){
+            cwen_pf_w((const char*)base+(size_t)(i+pfd)*rb);
+            cwen_pf_w((const char*)base+(size_t)(i+pfd+1)*rb);
+          }
+          const block_q4_0 *r0=base+(size_t)i*nb, *r1=base+(size_t)(i+1)*nb;
+#define _Q40Q_N(b0, bn) dot_q4_2row_bcol_q8(r0->qs,&r0->d,r1->qs,&r1->d,sizeof(block_q4_0),sizeof(block_q4_0)/2, \
+                                            Q8act_blk+(size_t)(b0)*nb,nb,Y+(size_t)(b0)*ys+i,ys,Y+(size_t)(b0)*ys+i+1,ys,bn)
+#define _Q40Q_1(b0) dot_q4_0_2row_q8(r0,r1,Q8act_blk+(size_t)(b0)*nb,nb,Y+(size_t)(b0)*ys+i,Y+(size_t)(b0)*ys+i+1)
+          GEMVB_STRIP_DISPATCH(B,_Q40Q_N,_Q40Q_1);
+#undef _Q40Q_N
+#undef _Q40Q_1
+        } else {
+          for(int b=0;b<B;b++) Y[(size_t)b*ys+i]=dot_q4_0_q8(base+(size_t)i*nb,Q8act_blk+(size_t)b*nb,nb);
+        }
+      }
+      return;
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(use_omp)
 #endif
@@ -3411,6 +3983,31 @@ gemvb(const Tensor *Wt, const float *X, int xs, float *Y, int ys, int B) {
     const uint8_t *qs=(const uint8_t*)Wt->data;
     const uint16_t *sc=(const uint16_t*)Wt->scales;
     size_t rqs=(size_t)nb*16, rsc=(size_t)nb;
+    if(g_fast_int8 && nb<=MAX_Q8_ACT_BLK && B<=SPEC_BMAX){
+      quant_x_q8_0_blk(X,xs,Q8act_blk,K,B);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(use_omp)
+#endif
+      for(int i=0;i<M;i+=2){
+        if(i+1<M){
+          if(i+pfd+1<M){
+            cwen_pf_w(qs+(size_t)(i+pfd)*rqs);
+            cwen_pf_w(qs+(size_t)(i+pfd+1)*rqs);
+          }
+          const uint8_t *qa=qs+(size_t)i*rqs, *qb=qs+(size_t)(i+1)*rqs;
+          const uint16_t *sa=sc+(size_t)i*rsc, *sb=sc+(size_t)(i+1)*rsc;
+#define _Q4RSQ_N(b0, bn) dot_q4_2row_bcol_q8(qa,sa,qb,sb,16,1,Q8act_blk+(size_t)(b0)*nb,nb, \
+                                             Y+(size_t)(b0)*ys+i,ys,Y+(size_t)(b0)*ys+i+1,ys,bn)
+#define _Q4RSQ_1(b0) dot_q4_0rs_2row_q8(qa,sa,qb,sb,Q8act_blk+(size_t)(b0)*nb,nb,Y+(size_t)(b0)*ys+i,Y+(size_t)(b0)*ys+i+1)
+          GEMVB_STRIP_DISPATCH(B,_Q4RSQ_N,_Q4RSQ_1);
+#undef _Q4RSQ_N
+#undef _Q4RSQ_1
+        } else {
+          for(int b=0;b<B;b++) Y[(size_t)b*ys+i]=dot_q4_0rs_q8(qs+(size_t)i*rqs,sc+(size_t)i*rsc,Q8act_blk+(size_t)b*nb,nb);
+        }
+      }
+      return;
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(use_omp)
 #endif
@@ -3440,6 +4037,35 @@ gemvb(const Tensor *Wt, const float *X, int xs, float *Y, int ys, int B) {
     const uint16_t *sc=(const uint16_t*)Wt->scales;
     size_t rqs=q4rsi_row_qs(K), rsc=(size_t)nb*2;
     int side=Wt->pair_side;
+    if(g_fast_int8 && nb<=MAX_Q8_ACT_BLK && B<=SPEC_BMAX){
+      quant_x_q8_0_blk(X,xs,Q8act_blk,K,B);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(use_omp)
+#endif
+      for(int i=0;i<M;i+=2){
+        if(i+1<M){
+          if(i+pfd+1<M){
+            cwen_pf_w(qs+(size_t)(i+pfd)*rqs);
+            cwen_pf_w(qs+(size_t)(i+pfd+1)*rqs);
+          }
+          const uint8_t *qa=qs+(size_t)i*rqs+(size_t)side*16, *qb=qs+(size_t)(i+1)*rqs+(size_t)side*16;
+          const uint16_t *sa=sc+(size_t)i*rsc+side, *sb=sc+(size_t)(i+1)*rsc+side;
+#define _Q4RSIQ_N(b0, bn) dot_q4_2row_bcol_q8(qa,sa,qb,sb,32,2,Q8act_blk+(size_t)(b0)*nb,nb, \
+                                              Y+(size_t)(b0)*ys+i,ys,Y+(size_t)(b0)*ys+i+1,ys,bn)
+#define _Q4RSIQ_1(b0) dot_q4_0rsi_2row_q8(qs+(size_t)i*rqs,sc+(size_t)i*rsc, \
+                                          qs+(size_t)(i+1)*rqs,sc+(size_t)(i+1)*rsc, \
+                                          side,Q8act_blk+(size_t)(b0)*nb,nb, \
+                                          Y+(size_t)(b0)*ys+i,Y+(size_t)(b0)*ys+i+1)
+          GEMVB_STRIP_DISPATCH(B,_Q4RSIQ_N,_Q4RSIQ_1);
+#undef _Q4RSIQ_N
+#undef _Q4RSIQ_1
+        } else {
+          for(int b=0;b<B;b++)
+            Y[(size_t)b*ys+i]=dot_q4_0rsi_q8(qs+(size_t)i*rqs,sc+(size_t)i*rsc,side,Q8act_blk+(size_t)b*nb,nb);
+        }
+      }
+      return;
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(use_omp)
 #endif
@@ -3471,6 +4097,29 @@ gemvb(const Tensor *Wt, const float *X, int xs, float *Y, int ys, int B) {
     const block_q4_1 *base=(const block_q4_1*)Wt->data;
     int nb=K/QK4;
     size_t rb=row_bytes(T_Q4_1,K);
+    if(g_fast_int8 && nb<=MAX_Q8_ACT_BLK && B<=SPEC_BMAX){
+      quant_x_q8_0_blk(X,xs,Q8act_blk,K,B);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(use_omp)
+#endif
+      for(int i=0;i<M;i+=2){
+        if(i+1<M){
+          if(i+pfd+1<M){
+            cwen_pf_w((const char*)base+(size_t)(i+pfd)*rb);
+            cwen_pf_w((const char*)base+(size_t)(i+pfd+1)*rb);
+          }
+          const block_q4_1 *r0=base+(size_t)i*nb, *r1=base+(size_t)(i+1)*nb;
+#define _Q41Q_N(b0, bn) dot_q4_1_2row_bcol_q8(r0,r1,Q8act_blk+(size_t)(b0)*nb,nb,Y+(size_t)(b0)*ys+i,ys,bn)
+#define _Q41Q_1(b0) dot_q4_1_2row_q8(r0,r1,Q8act_blk+(size_t)(b0)*nb,nb,Y+(size_t)(b0)*ys+i,Y+(size_t)(b0)*ys+i+1)
+          GEMVB_STRIP_DISPATCH(B,_Q41Q_N,_Q41Q_1);
+#undef _Q41Q_N
+#undef _Q41Q_1
+        } else {
+          for(int b=0;b<B;b++) Y[(size_t)b*ys+i]=dot_q4_1_q8(base+(size_t)i*nb,Q8act_blk+(size_t)b*nb,nb);
+        }
+      }
+      return;
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(use_omp)
 #endif
@@ -3495,7 +4144,31 @@ gemvb(const Tensor *Wt, const float *X, int xs, float *Y, int ys, int B) {
   if(Wt->type==T_Q5_K){
     const block_q5_K *base=(const block_q5_K*)Wt->data;
     int nb=K/QK_K;
+    int n32=K/QK4;
     size_t rb=row_bytes(T_Q5_K,K);
+    if(g_fast_int8 && n32<=MAX_Q8_ACT_BLK && B<=SPEC_BMAX){
+      quant_x_q8_0_blk(X,xs,Q8act_blk,K,B);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(use_omp)
+#endif
+      for(int i=0;i<M;i+=2){
+        if(i+1<M){
+          if(i+pfd+1<M){
+            cwen_pf_w((const char*)base+(size_t)(i+pfd)*rb);
+            cwen_pf_w((const char*)base+(size_t)(i+pfd+1)*rb);
+          }
+          const block_q5_K *r0=base+(size_t)i*nb, *r1=base+(size_t)(i+1)*nb;
+#define _Q5KQ_N(b0, bn) dot_q5_K_2row_bcol_q8(r0,r1,Q8act_blk+(size_t)(b0)*n32,K,Y+(size_t)(b0)*ys+i,ys,bn)
+#define _Q5KQ_1(b0) dot_q5_K_2row_q8(r0,r1,Q8act_blk+(size_t)(b0)*n32,K,Y+(size_t)(b0)*ys+i,Y+(size_t)(b0)*ys+i+1)
+          GEMVB_STRIP_DISPATCH(B,_Q5KQ_N,_Q5KQ_1);
+#undef _Q5KQ_N
+#undef _Q5KQ_1
+        } else {
+          for(int b=0;b<B;b++) Y[(size_t)b*ys+i]=dot_q5_K_q8(base+(size_t)i*nb,Q8act_blk+(size_t)b*n32,K);
+        }
+      }
+      return;
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(use_omp)
 #endif
@@ -3523,7 +4196,31 @@ gemvb(const Tensor *Wt, const float *X, int xs, float *Y, int ys, int B) {
   if(Wt->type==T_Q6_K){
     const block_q6_K *base=(const block_q6_K*)Wt->data;
     int nb=K/QK_K;
+    int n32=K/QK4;
     size_t rb=row_bytes(T_Q6_K,K);
+    if(g_fast_int8 && n32<=MAX_Q8_ACT_BLK && B<=SPEC_BMAX){
+      quant_x_q8_0_blk(X,xs,Q8act_blk,K,B);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(use_omp)
+#endif
+      for(int i=0;i<M;i+=2){
+        if(i+1<M){
+          if(i+pfd+1<M){
+            cwen_pf_w((const char*)base+(size_t)(i+pfd)*rb);
+            cwen_pf_w((const char*)base+(size_t)(i+pfd+1)*rb);
+          }
+          const block_q6_K *r0=base+(size_t)i*nb, *r1=base+(size_t)(i+1)*nb;
+#define _Q6KQ_N(b0, bn) dot_q6_K_2row_bcol_q8(r0,r1,Q8act_blk+(size_t)(b0)*n32,K,Y+(size_t)(b0)*ys+i,ys,bn)
+#define _Q6KQ_1(b0) dot_q6_K_2row_q8(r0,r1,Q8act_blk+(size_t)(b0)*n32,K,Y+(size_t)(b0)*ys+i,Y+(size_t)(b0)*ys+i+1)
+          GEMVB_STRIP_DISPATCH(B,_Q6KQ_N,_Q6KQ_1);
+#undef _Q6KQ_N
+#undef _Q6KQ_1
+        } else {
+          for(int b=0;b<B;b++) Y[(size_t)b*ys+i]=dot_q6_K_q8(base+(size_t)i*nb,Q8act_blk+(size_t)b*n32,K);
+        }
+      }
+      return;
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(use_omp)
 #endif
@@ -3611,6 +4308,10 @@ gemv_row_q8(const Tensor *W, const float *restrict x,
       return dot_q4_0rsi_q8((const uint8_t*)W->data+(size_t)i*q4rsi_row_qs(K),
                             (const uint16_t*)W->scales+(size_t)i*((size_t)nb*2),
                             W->pair_side, qx, nb);
+    case T_Q4_1:
+      return dot_q4_1_q8((const block_q4_1*)W->data+(size_t)i*nb, qx, nb);
+    case T_Q5_K:
+      return dot_q5_K_q8((const block_q5_K*)W->data+(size_t)i*(size_t)(K/QK_K), qx, K);
     case T_Q6_K:
       return dot_q6_K_q8((const block_q6_K*)W->data+(size_t)i*(size_t)(K/QK_K), qx, K);
     default:
@@ -3674,6 +4375,40 @@ gemvb_dual_same_shape(const Tensor *Wa, const Tensor *Wb,
   const uint8_t *qa=(const uint8_t*)Wa->data, *qb=il?NULL:(const uint8_t*)Wb->data;
   const uint16_t *sa=(const uint16_t*)Wa->scales, *sb=il?NULL:(const uint16_t*)Wb->scales;
   int use_omp=gemv_use_omp(M,K);
+#if defined(__AVX2__) && !defined(CWEN_NO_BCOL)
+  if(g_fast_int8 && nb<=MAX_Q8_ACT_BLK && B<=SPEC_BMAX){
+    quant_x_q8_0_blk(X,xs,Q8act_blk,K,B);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(use_omp)
+#endif
+    for(int i=0;i<M;i++){
+      if(i+pfd<M){
+        cwen_pf_w(qa+(size_t)(i+pfd)*rqs);
+        if(!il) cwen_pf_w(qb+(size_t)(i+pfd)*rqs);
+      }
+      if(il){
+        const uint8_t *qrow=qa+(size_t)i*rqs;
+        const uint16_t *srow=sa+(size_t)i*rsc;
+#define _DUALIQ_N(b0, bn) dot_q4_2row_bcol_q8(qrow,srow,qrow+16,srow+1,32,2, \
+                                              Q8act_blk+(size_t)(b0)*nb,nb,YA+(size_t)(b0)*yas+i,yas,YB+(size_t)(b0)*ybs+i,ybs,bn)
+#define _DUALIQ_1(b0) dot_q4_0rsi_2mat_q8(qrow,srow,Q8act_blk+(size_t)(b0)*nb,nb,YA+(size_t)(b0)*yas+i,YB+(size_t)(b0)*ybs+i)
+        GEMVB_STRIP_DISPATCH(B,_DUALIQ_N,_DUALIQ_1);
+#undef _DUALIQ_N
+#undef _DUALIQ_1
+      } else {
+        const uint8_t *qar=qa+(size_t)i*rqs, *qbr=qb+(size_t)i*rqs;
+        const uint16_t *sar=sa+(size_t)i*rsc, *sbr=sb+(size_t)i*rsc;
+#define _DUALSQ_N(b0, bn) dot_q4_2row_bcol_q8(qar,sar,qbr,sbr,16,1, \
+                                              Q8act_blk+(size_t)(b0)*nb,nb,YA+(size_t)(b0)*yas+i,yas,YB+(size_t)(b0)*ybs+i,ybs,bn)
+#define _DUALSQ_1(b0) dot_q4_0rs_2row_q8(qar,sar,qbr,sbr,Q8act_blk+(size_t)(b0)*nb,nb,YA+(size_t)(b0)*yas+i,YB+(size_t)(b0)*ybs+i)
+        GEMVB_STRIP_DISPATCH(B,_DUALSQ_N,_DUALSQ_1);
+#undef _DUALSQ_N
+#undef _DUALSQ_1
+      }
+    }
+    return;
+  }
+#endif
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(use_omp)
 #endif
@@ -4538,9 +5273,10 @@ static void mlp(int layer) {
   if(g_fast_int8 && (K/QK4)<=MAX_Q8_ACT_BLK){ quant_x_q8_0(xb,Q8act,K); qx=Q8act; }
   float sy_buf[1024];
   int wd_nblk_q4=Kd/QK4;
-  int wd_use_sy=(Wd->type==T_Q4_1 && wd_nblk_q4<=1024);
   int wd_fast=(g_fast_int8 && wd_nblk_q4<=MAX_Q8_ACT_BLK &&
-               (Wd->type==T_Q4_0RS || Wd->type==T_Q4_0));
+               (Wd->type==T_Q4_0RS || Wd->type==T_Q4_0 || Wd->type==T_Q4_1 ||
+                Wd->type==T_Q5_K || Wd->type==T_Q6_K));
+  int wd_use_sy=(!wd_fast && Wd->type==T_Q4_1 && wd_nblk_q4<=1024);
   if(gate_up_ok){
     int nb=(int)q4r_nb(K);
     int il=(Wg->type==T_Q4_0RSI);
@@ -4667,10 +5403,26 @@ static void mlp(int layer) {
         for(int i=0;i<Md;i+=2){
           if(i+1<Md){
             float r0=0.0f, r1=0.0f;
-            if(wd_use_sy) dot_q4_1_2row_sy(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, sy_buf, Kd, &r0, &r1);
-            else          dot_q4_1_2row(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, Kd, &r0, &r1);
+            if(wd_fast)        dot_q4_1_2row_q8(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, Q8act, wd_nblk_q4, &r0, &r1);
+            else if(wd_use_sy) dot_q4_1_2row_sy(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, sy_buf, Kd, &r0, &r1);
+            else               dot_q4_1_2row(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, Kd, &r0, &r1);
             x[i]+=r0; x[i+1]+=r1;
-          } else x[i]+=dot_q4_1(bd+(size_t)i*wd_nblk_q4, hb, Kd);
+          } else {
+            x[i]+=wd_fast?dot_q4_1_q8(bd+(size_t)i*wd_nblk_q4, Q8act, wd_nblk_q4)
+                         :dot_q4_1(bd+(size_t)i*wd_nblk_q4, hb, Kd);
+          }
+        }
+      } else if(wd_fast && Wd->type==T_Q4_0){
+        const block_q4_0 *bd=(const block_q4_0*)Wd->data;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for(int i=0;i<Md;i+=2){
+          if(i+1<Md){
+            float r0=0.0f, r1=0.0f;
+            dot_q4_0_2row_q8(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, Q8act, wd_nblk_q4, &r0, &r1);
+            x[i]+=r0; x[i+1]+=r1;
+          } else x[i]+=dot_q4_0_q8(bd+(size_t)i*wd_nblk_q4, Q8act, wd_nblk_q4);
         }
       } else {
 #ifdef _OPENMP
@@ -4684,6 +5436,10 @@ static void mlp(int layer) {
     }
     return;
   }
+  int q4_pair=(qx!=NULL && Wg->type==T_Q4_0 && Wu->type==T_Q4_0 && Wg->ne0==Wu->ne0);
+  int nb_gu=K/QK4;
+  const block_q4_0 *bg_q4=q4_pair?(const block_q4_0*)Wg->data:NULL;
+  const block_q4_0 *bu_q4=q4_pair?(const block_q4_0*)Wu->data:NULL;
 #ifdef _OPENMP
 #pragma omp parallel
 #endif
@@ -4701,7 +5457,8 @@ static void mlp(int layer) {
 #if !CWEN_IDEA_PF_ONE
         gemv_pf_row(Wu,r,pfd,M);
 #endif
-        gbuf[k]=gemv_row_q8(Wg,xb,qx,r); ubuf[k]=gemv_row_q8(Wu,xb,qx,r);
+        if(q4_pair) dot_q4_0_2row_q8(bg_q4+(size_t)r*nb_gu, bu_q4+(size_t)r*nb_gu, qx, nb_gu, gbuf+k, ubuf+k);
+        else { gbuf[k]=gemv_row_q8(Wg,xb,qx,r); ubuf[k]=gemv_row_q8(Wu,xb,qx,r); }
       }
       if(lim==16)
         _mm512_storeu_ps(hb+i,_mm512_mul_ps(silu512(_mm512_load_ps(gbuf)),_mm512_load_ps(ubuf)));
@@ -4721,7 +5478,8 @@ static void mlp(int layer) {
 #if !CWEN_IDEA_PF_ONE
         gemv_pf_row(Wu,r,pfd,M);
 #endif
-        gbuf[k]=gemv_row_q8(Wg,xb,qx,r); ubuf[k]=gemv_row_q8(Wu,xb,qx,r);
+        if(q4_pair) dot_q4_0_2row_q8(bg_q4+(size_t)r*nb_gu, bu_q4+(size_t)r*nb_gu, qx, nb_gu, gbuf+k, ubuf+k);
+        else { gbuf[k]=gemv_row_q8(Wg,xb,qx,r); ubuf[k]=gemv_row_q8(Wu,xb,qx,r); }
       }
       if(lim==8)
         _mm256_storeu_ps(hb+i,_mm256_mul_ps(silu256(_mm256_load_ps(gbuf)),_mm256_load_ps(ubuf)));
@@ -4737,7 +5495,13 @@ static void mlp(int layer) {
 #if !CWEN_IDEA_PF_ONE
       gemv_pf_row(Wu,i,pfd,M);
 #endif
-      hb[i]=silu_one(gemv_row_q8(Wg,xb,qx,i))*gemv_row_q8(Wu,xb,qx,i);
+      if(q4_pair){
+        float gv=0.f, uv=0.f;
+        dot_q4_0_2row_q8(bg_q4+(size_t)i*nb_gu, bu_q4+(size_t)i*nb_gu, qx, nb_gu, &gv, &uv);
+        hb[i]=silu_one(gv)*uv;
+      } else {
+        hb[i]=silu_one(gemv_row_q8(Wg,xb,qx,i))*gemv_row_q8(Wu,xb,qx,i);
+      }
     }
 #endif
     if(wd_use_sy){
@@ -4759,10 +5523,26 @@ static void mlp(int layer) {
       for(int i=0;i<Md;i+=2){
         if(i+1<Md){
           float r0=0.0f, r1=0.0f;
-          if(wd_use_sy) dot_q4_1_2row_sy(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, sy_buf, Kd, &r0, &r1);
-          else          dot_q4_1_2row(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, Kd, &r0, &r1);
+          if(wd_fast)        dot_q4_1_2row_q8(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, Q8act, wd_nblk_q4, &r0, &r1);
+          else if(wd_use_sy) dot_q4_1_2row_sy(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, sy_buf, Kd, &r0, &r1);
+          else               dot_q4_1_2row(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, Kd, &r0, &r1);
           x[i]+=r0; x[i+1]+=r1;
-        } else x[i]+=dot_q4_1(bd+(size_t)i*wd_nblk_q4, hb, Kd);
+        } else {
+          x[i]+=wd_fast?dot_q4_1_q8(bd+(size_t)i*wd_nblk_q4, Q8act, wd_nblk_q4)
+                       :dot_q4_1(bd+(size_t)i*wd_nblk_q4, hb, Kd);
+        }
+      }
+    } else if(wd_fast && Wd->type==T_Q4_0){
+      const block_q4_0 *bd=(const block_q4_0*)Wd->data;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+      for(int i=0;i<Md;i+=2){
+        if(i+1<Md){
+          float r0=0.0f, r1=0.0f;
+          dot_q4_0_2row_q8(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, Q8act, wd_nblk_q4, &r0, &r1);
+          x[i]+=r0; x[i+1]+=r1;
+        } else x[i]+=dot_q4_0_q8(bd+(size_t)i*wd_nblk_q4, Q8act, wd_nblk_q4);
       }
     } else {
 #ifdef _OPENMP

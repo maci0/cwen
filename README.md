@@ -114,9 +114,9 @@ Measured on Zen 5 (9950X, one CCD), AVX-512, shared-box conditions:
 Acceptance is precision-sensitive: drafter weights want **Q8_0 or better**
 (Q4_0 acceptance measured at zero).
 <div align="center">
-<img src="docs/assets/v030_speedup.svg" width="400" />
+<img src="docs/assets/v040_speedup.svg" width="400" />
 &nbsp;
-<img src="docs/assets/v030_memory.svg" width="400" />
+<img src="docs/assets/v040_memory.svg" width="400" />
 </div>
 <br/>
 <div align="center">
@@ -125,7 +125,7 @@ Acceptance is precision-sensitive: drafter weights want **Q8_0 or better**
 <img src="docs/assets/block_ceiling.svg" width="400" />
 </div>
 
-Runtime optimization knobs (`v0.3.0`): `CWEN_STREAM=1` (billion-scale layer/strip streaming, auto-enabled above 75% `MemAvailable`, -85.8% Peak RSS), `CWEN_KV_Q8=1` (lazy Q8_0 KV cache, -93.4% vs FP32; default is lazy FP16, `CWEN_KV_F32=1` opts out), `CWEN_FAST_INT8=1` (opt-in Q8_0 activation + AVX2/VNNI integer dot path).
+Runtime optimization knobs (`v0.4.0`): `CWEN_STREAM=1` (billion-scale sub-block and 4k-row `lm_head` streaming, auto-enabled above 75% `MemAvailable`), `CWEN_SREC_F16=1` (FP16 GatedDeltaNet state `Srec`/`SnapS`, 72 vs 144 MiB, 141 MiB 27B Peak RSS with `CWEN_STREAM=1`, -92.8%), `CWEN_KV_Q8=1` (lazy Q8_0 KV cache, -93.4% vs FP32; default is lazy FP16, `CWEN_KV_F32=1` opts out), `CWEN_FAST_INT8=1` (opt-in Q8_0 activation + AVX2/VNNI integer dot path across `Q4_0`/`Q4_1`/`Q5_K`/`Q6_K`/`CWENR` and batched `gemvb`, 2.18x e2e on AVX2).
 
 Full numbers and methodology: [docs/DESIGN.md](docs/DESIGN.md),
 "Speculative decoding landscape".
