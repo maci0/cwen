@@ -194,6 +194,12 @@ Auditing `maci0/cachelm` exposed five direct cache-hierarchy optimizations for `
      - `Q5_K (5120x6144, ssm_out)` B=1 FP32: `4.92 ms` -> **`Q5_KR2 = 3.38 ms`** (**1.45x**, also speeds up `CWEN_DYNAMIC_INT8=1`)
      - `Q5_K (5120x6144, ssm_out)` B=1 INT8: `3.83 ms` -> **`Q5_KR2 = 1.40 ms`** (**2.73x**, `0.00e+00` bit-exact)
      - Unpack-once `B=8` `gemvb` (2T AVX2): **`Q6_KRS = 71.7 GF/s`** (`1.46 ms/tok`, **2.40x agg**, `0.00e+00` vs `B=1`), **`Q4_KR2 = 51.6 GF/s`**, **`Q5_KR2 = 51.5 GF/s`**.
+  6. **Shipped in `v0.13.0` (Unpack-Once 4-Row x B-Col `Q4_0R4`/`Q4_1R4` + End-to-End Fused CWENR v5 Layer Dispatch):** Eliminated the last two CWENR v5 bottlenecks (`docs/assets/v0130_r4_bcol_fused.svg`):
+     - Unpack-once 4-row x B-col `gemvb` (`dot_q4_0r4_4row_bcol_q8`, `dot_q4_1r4_4row_bcol_q8`, `B <= 8`, 2T AVX2):
+       - `Q4_0R4 (10240x5120, attn_qkv)` INT8: `B=1 1.94 ms (54.0 GF/s)` -> `B=4 4.80 ms (87.4 GF/s, 1.62x)` -> **`B=8 8.77 ms (1.10 ms/tok, 95.7 GF/s, 1.77x, 0.00e+00 vs B=1)`**
+       - `Q4_1R4 (5120x17408, ffn_down)` INT8: `B=1 3.79 ms (47.0 GF/s)` -> `B=4 8.27 ms (86.2 GF/s, 1.83x)` -> **`B=8 14.93 ms (1.87 ms/tok, 95.5 GF/s, 2.03x, 0.00e+00 vs B=1)`**
+     - Fused CWENR v5 single-region layer dispatch (`mlp_down_omp`, `mlp`, `layer_linear`, `layer_full`) for `T_Q4_0R4`, `T_Q4_1R4`, `T_Q4_KR2`, `T_Q5_KR2`, and `T_Q4_K`:
+       - `mlp_down` (`Q4_1R4`, `5120x17408`, all 64 layers): `v0.12.0` scalar fallback `44.09 ms` -> **`v0.13.0` fused FP32 exact `6.31 ms` (6.99x)** -> **`v0.13.0` fused INT8 `3.85 ms` (11.44x, saving ~2.58 s/tok across 64 layers)**!
 
 
 

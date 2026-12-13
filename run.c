@@ -4688,6 +4688,89 @@ dot_q6_krs_2row_bcol_q8k(const uint8_t *restrict qs0, const block_q6_krs_sc *res
     Y[(size_t)b*ys+1]=hsum256(sv1[b]);
   }
 }
+
+/* Unpack-once 4-row x B-col INT8 dot on CWENR v5 Q4_0R4 (single contiguous 72B/block stream).
+   Bit-exact against B=1 dot_q4_0r4_4row_q8. */
+static void CWEN_HOT
+dot_q4_0r4_4row_bcol_q8(const block_q4_0r4 *restrict w, const block_q8_act *restrict QX,
+                        int nb, float *restrict Y, int ys, int bn) {
+  __m256 acc0[8], acc1[8], acc2[8], acc3[8];
+  __m128 sb[8];
+  for(int b=0;b<bn;b++){
+    acc0[b]=_mm256_setzero_ps(); acc1[b]=_mm256_setzero_ps();
+    acc2[b]=_mm256_setzero_ps(); acc3[b]=_mm256_setzero_ps();
+    sb[b]=_mm_setzero_ps();
+  }
+  const __m256i m4=_mm256_set1_epi8(0x0f), ones=_mm256_set1_epi16(1);
+  for(int k=0;k<nb;k++){
+    const uint8_t *qb=w[k].qs;
+    __m128 d4=f16x4_to_f32x4(w[k].d);
+    __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+ 0)),m4);
+    __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+16)),m4);
+    __m256i u2=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+32)),m4);
+    __m256i u3=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+48)),m4);
+    for(int b=0;b<bn;b++){
+      const block_q8_act *q=&QX[(size_t)b*nb+k];
+      __m128 dy4=_mm_mul_ps(d4,_mm_set1_ps(q->d));
+      sb[b]=_mm_fmadd_ps(d4,_mm_set1_ps(q->dsum8),sb[b]);
+      __m256i yv=_mm256_loadu_si256((const __m256i*)q->qs);
+      acc0[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),bcast_f32_0(dy4),acc0[b]);
+      acc1[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),bcast_f32_1(dy4),acc1[b]);
+      acc2[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),bcast_f32_2(dy4),acc2[b]);
+      acc3[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),bcast_f32_3(dy4),acc3[b]);
+    }
+  }
+  for(int b=0;b<bn;b++){
+    float sba[4]; _mm_storeu_ps(sba,sb[b]);
+    float *yb=Y+(size_t)b*ys;
+    yb[0]=hsum256(acc0[b])+sba[0]; yb[1]=hsum256(acc1[b])+sba[1];
+    yb[2]=hsum256(acc2[b])+sba[2]; yb[3]=hsum256(acc3[b])+sba[3];
+  }
+}
+
+#if defined(__F16C__)
+/* Unpack-once 4-row x B-col INT8 dot on CWENR v5 Q4_1R4 (single contiguous 80B/block stream).
+   Bit-exact against B=1 dot_q4_1r4_4row_q8. */
+static void CWEN_HOT
+dot_q4_1r4_4row_bcol_q8(const block_q4_1r4 *restrict w, const block_q8_act *restrict QX,
+                        int nb, float *restrict Y, int ys, int bn) {
+  __m256 acc0[8], acc1[8], acc2[8], acc3[8];
+  __m128 mb[8];
+  for(int b=0;b<bn;b++){
+    acc0[b]=_mm256_setzero_ps(); acc1[b]=_mm256_setzero_ps();
+    acc2[b]=_mm256_setzero_ps(); acc3[b]=_mm256_setzero_ps();
+    mb[b]=_mm_setzero_ps();
+  }
+  const __m256i m4=_mm256_set1_epi8(0x0f), ones=_mm256_set1_epi16(1);
+  for(int k=0;k<nb;k++){
+    const uint8_t *qb=w[k].qs;
+    __m256 dm8=_mm256_cvtph_ps(_mm_loadu_si128((const __m128i*)w[k].dm));
+    __m128 dmlo=_mm256_castps256_ps128(dm8), dmhi=_mm256_extractf128_ps(dm8,1);
+    __m128 d4=_mm_shuffle_ps(dmlo,dmhi,0x88);
+    __m128 m4v=_mm_shuffle_ps(dmlo,dmhi,0xDD);
+    __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+ 0)),m4);
+    __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+16)),m4);
+    __m256i u2=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+32)),m4);
+    __m256i u3=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+48)),m4);
+    for(int b=0;b<bn;b++){
+      const block_q8_act *q=&QX[(size_t)b*nb+k];
+      __m128 dy4=_mm_mul_ps(d4,_mm_set1_ps(q->d));
+      mb[b]=_mm_fmadd_ps(m4v,_mm_set1_ps(q->sum_y),mb[b]);
+      __m256i yv=_mm256_loadu_si256((const __m256i*)q->qs);
+      acc0[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),bcast_f32_0(dy4),acc0[b]);
+      acc1[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),bcast_f32_1(dy4),acc1[b]);
+      acc2[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),bcast_f32_2(dy4),acc2[b]);
+      acc3[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),bcast_f32_3(dy4),acc3[b]);
+    }
+  }
+  for(int b=0;b<bn;b++){
+    float mba[4]; _mm_storeu_ps(mba,mb[b]);
+    float *yb=Y+(size_t)b*ys;
+    yb[0]=hsum256(acc0[b])+mba[0]; yb[1]=hsum256(acc1[b])+mba[1];
+    yb[2]=hsum256(acc2[b])+mba[2]; yb[3]=hsum256(acc3[b])+mba[3];
+  }
+}
+#endif /* __F16C__ */
 #endif /* __AVX2__ */
 
 /* W is [ne0=K, ne1=M] row-major quant rows; y[M] = W x */
@@ -6310,13 +6393,31 @@ gemvb(const Tensor *Wt, const float *X, int xs, float *Y, int ys, int B) {
 #endif
     for(int g=0;g<ng;g++){
       int i=g*4;
-      if(g+2<ng) cwen_pf_w(w+(size_t)(g+2)*nb);
-      for(int b=0;b<B;b++){
-        float r0=0.f, r1=0.f, r2=0.f, r3=0.f;
-        if(fast) dot_q4_0r4_4row_q8(w+(size_t)g*nb, Q8act_blk+(size_t)b*nb, nb, &r0,&r1,&r2,&r3);
-        else     dot_q4_0r4_4row(w+(size_t)g*nb, X+(size_t)b*xs, K, &r0,&r1,&r2,&r3);
-        float *yb=Y+(size_t)b*ys+i;
-        yb[0]=r0; yb[1]=r1; yb[2]=r2; yb[3]=r3;
+      const block_q4_0r4 *wg=w+(size_t)g*nb;
+      if(fast){
+#if defined(__AVX2__)
+        for(int b0=0;b0<B;b0+=8){
+          int bn=B-b0; if(bn>8) bn=8;
+          if(bn>=2) dot_q4_0r4_4row_bcol_q8(wg, Q8act_blk+(size_t)b0*nb, nb, Y+(size_t)b0*ys+i, ys, bn);
+          else {
+            float r0=0.f, r1=0.f, r2=0.f, r3=0.f;
+            dot_q4_0r4_4row_q8(wg, Q8act_blk+(size_t)b0*nb, nb, &r0,&r1,&r2,&r3);
+            float *yb=Y+(size_t)b0*ys+i; yb[0]=r0; yb[1]=r1; yb[2]=r2; yb[3]=r3;
+          }
+        }
+#else
+        for(int b=0;b<B;b++){
+          float r0=0.f, r1=0.f, r2=0.f, r3=0.f;
+          dot_q4_0r4_4row_q8(wg, Q8act_blk+(size_t)b*nb, nb, &r0,&r1,&r2,&r3);
+          float *yb=Y+(size_t)b*ys+i; yb[0]=r0; yb[1]=r1; yb[2]=r2; yb[3]=r3;
+        }
+#endif
+      } else {
+        for(int b=0;b<B;b++){
+          float r0=0.f, r1=0.f, r2=0.f, r3=0.f;
+          dot_q4_0r4_4row(wg, X+(size_t)b*xs, K, &r0,&r1,&r2,&r3);
+          float *yb=Y+(size_t)b*ys+i; yb[0]=r0; yb[1]=r1; yb[2]=r2; yb[3]=r3;
+        }
       }
     }
     return;
@@ -6331,13 +6432,31 @@ gemvb(const Tensor *Wt, const float *X, int xs, float *Y, int ys, int B) {
 #endif
     for(int g=0;g<ng;g++){
       int i=g*4;
-      if(g+2<ng) cwen_pf_w(w+(size_t)(g+2)*nb);
-      for(int b=0;b<B;b++){
-        float r0=0.f, r1=0.f, r2=0.f, r3=0.f;
-        if(fast) dot_q4_1r4_4row_q8(w+(size_t)g*nb, Q8act_blk+(size_t)b*nb, nb, &r0,&r1,&r2,&r3);
-        else     dot_q4_1r4_4row(w+(size_t)g*nb, X+(size_t)b*xs, K, &r0,&r1,&r2,&r3);
-        float *yb=Y+(size_t)b*ys+i;
-        yb[0]=r0; yb[1]=r1; yb[2]=r2; yb[3]=r3;
+      const block_q4_1r4 *wg=w+(size_t)g*nb;
+      if(fast){
+#if defined(__AVX2__) && defined(__F16C__)
+        for(int b0=0;b0<B;b0+=8){
+          int bn=B-b0; if(bn>8) bn=8;
+          if(bn>=2) dot_q4_1r4_4row_bcol_q8(wg, Q8act_blk+(size_t)b0*nb, nb, Y+(size_t)b0*ys+i, ys, bn);
+          else {
+            float r0=0.f, r1=0.f, r2=0.f, r3=0.f;
+            dot_q4_1r4_4row_q8(wg, Q8act_blk+(size_t)b0*nb, nb, &r0,&r1,&r2,&r3);
+            float *yb=Y+(size_t)b0*ys+i; yb[0]=r0; yb[1]=r1; yb[2]=r2; yb[3]=r3;
+          }
+        }
+#else
+        for(int b=0;b<B;b++){
+          float r0=0.f, r1=0.f, r2=0.f, r3=0.f;
+          dot_q4_1r4_4row_q8(wg, Q8act_blk+(size_t)b*nb, nb, &r0,&r1,&r2,&r3);
+          float *yb=Y+(size_t)b*ys+i; yb[0]=r0; yb[1]=r1; yb[2]=r2; yb[3]=r3;
+        }
+#endif
+      } else {
+        for(int b=0;b<B;b++){
+          float r0=0.f, r1=0.f, r2=0.f, r3=0.f;
+          dot_q4_1r4_4row(wg, X+(size_t)b*xs, K, &r0,&r1,&r2,&r3);
+          float *yb=Y+(size_t)b*ys+i; yb[0]=r0; yb[1]=r1; yb[2]=r2; yb[3]=r3;
+        }
       }
     }
     return;
@@ -7821,6 +7940,171 @@ static inline void conv1d_update(int layer, float *qkv_mixed) {
 /* ---- layers ----
    Fuse shared-x gemvs by one OMP loop calling static inline gemv_row twice.
    Keep separate logical steps; no gemv2 API (see AGENTS.md). */
+static inline void
+mlp_down_omp(const Tensor *Wd, int Md, int Kd, int wd_nblk_q4,
+             int wd_fast, int wd_fast_k, int wd_use_sy, float *sy_buf, int pfd) {
+  if(wd_use_sy){
+#ifdef _OPENMP
+#pragma omp single
+#endif
+    compute_sy_buf(hb,sy_buf,wd_nblk_q4);
+  } else if(wd_fast){
+#ifdef _OPENMP
+#pragma omp single
+#endif
+    quant_x_q8_0(hb,Q8act,Kd);
+  } else if(wd_fast_k){
+#ifdef _OPENMP
+#pragma omp single
+#endif
+    quant_x_q8_K(hb,Q8k_act,Kd);
+  }
+  if(Wd->type==T_Q4_1R4){
+    int nbd=(int)q4r_nb(Kd), ng=Md/4;
+    const block_q4_1r4 *bd=(const block_q4_1r4*)Wd->data;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+    for(int g=0;g<ng;g++){
+      int i=g*4; float r0=0.f, r1=0.f, r2=0.f, r3=0.f;
+      if(wd_fast) dot_q4_1r4_4row_q8(bd+(size_t)g*nbd, Q8act, nbd, &r0,&r1,&r2,&r3);
+      else        dot_q4_1r4_4row(bd+(size_t)g*nbd, hb, Kd, &r0,&r1,&r2,&r3);
+      x[i]+=r0; x[i+1]+=r1; x[i+2]+=r2; x[i+3]+=r3;
+    }
+  } else if(Wd->type==T_Q4_0R4){
+    int nbd=(int)q4r_nb(Kd), ng=Md/4;
+    const block_q4_0r4 *bd=(const block_q4_0r4*)Wd->data;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+    for(int g=0;g<ng;g++){
+      int i=g*4; float r0=0.f, r1=0.f, r2=0.f, r3=0.f;
+      if(wd_fast) dot_q4_0r4_4row_q8(bd+(size_t)g*nbd, Q8act, nbd, &r0,&r1,&r2,&r3);
+      else        dot_q4_0r4_4row(bd+(size_t)g*nbd, hb, Kd, &r0,&r1,&r2,&r3);
+      x[i]+=r0; x[i+1]+=r1; x[i+2]+=r2; x[i+3]+=r3;
+    }
+  } else if(Wd->type==T_Q4_KR2){
+    int nbk=Kd/QK_K, ng=Md/2;
+    const block_q4_kr2 *bd=(const block_q4_kr2*)Wd->data;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+    for(int g=0;g<ng;g++){
+      int i=g*2; float r0=0.f, r1=0.f;
+      if(wd_fast_k) dot_q4_kr2_2row_q8k(bd+(size_t)g*nbk, Q8k_act, Kd, &r0,&r1);
+      else if(wd_use_sy) dot_q4_kr2_2row_sy(bd+(size_t)g*nbk, hb, sy_buf, Kd, &r0,&r1);
+      else { r0=dot_q4_kr2_row(bd+(size_t)g*nbk, 0, hb, Kd); r1=dot_q4_kr2_row(bd+(size_t)g*nbk, 1, hb, Kd); }
+      x[i]+=r0; x[i+1]+=r1;
+    }
+  } else if(Wd->type==T_Q5_KR2){
+    int nbk=Kd/QK_K, ng=Md/2;
+    const block_q5_kr2 *bd=(const block_q5_kr2*)Wd->data;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+    for(int g=0;g<ng;g++){
+      int i=g*2; float r0=0.f, r1=0.f;
+      if(wd_fast_k) dot_q5_kr2_2row_q8k(bd+(size_t)g*nbk, Q8k_act, Kd, &r0,&r1);
+      else if(wd_use_sy) dot_q5_kr2_2row_sy(bd+(size_t)g*nbk, hb, sy_buf, Kd, &r0,&r1);
+      else { r0=dot_q5_kr2_row(bd+(size_t)g*nbk, 0, hb, Kd); r1=dot_q5_kr2_row(bd+(size_t)g*nbk, 1, hb, Kd); }
+      x[i]+=r0; x[i+1]+=r1;
+    }
+  } else if(Wd->type==T_Q4_K){
+    int nbk=Kd/QK_K;
+    const block_q4_K *bd=(const block_q4_K*)Wd->data;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+    for(int i=0;i<Md;i+=2){
+      if(i+1<Md){
+        float r0=0.f, r1=0.f;
+        if(wd_fast_k) dot_q4_K_2row_q8k(bd+(size_t)i*nbk, bd+(size_t)(i+1)*nbk, Q8k_act, Kd, &r0,&r1);
+        else { r0=dot_q4_K(bd+(size_t)i*nbk, hb, Kd); r1=dot_q4_K(bd+(size_t)(i+1)*nbk, hb, Kd); }
+        x[i]+=r0; x[i+1]+=r1;
+      } else {
+        x[i]+=wd_fast_k?dot_q4_K_q8k(bd+(size_t)i*nbk, Q8k_act, Kd):dot_q4_K(bd+(size_t)i*nbk, hb, Kd);
+      }
+    }
+  } else if(Wd->type==T_Q4_0RS){
+    int nbd=(int)q4r_nb(Kd); size_t rqsd=(size_t)nbd*16, rscd=(size_t)nbd;
+    const uint8_t *qd=(const uint8_t*)Wd->data;
+    const uint16_t *sd=(const uint16_t*)Wd->scales;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+    for(int i=0;i<Md;i+=2){
+      if(i+1<Md){
+        float r0=0.0f, r1=0.0f;
+        if(wd_fast) dot_q4_0rs_2row_q8(qd+(size_t)i*rqsd,sd+(size_t)i*rscd,
+                                       qd+(size_t)(i+1)*rqsd,sd+(size_t)(i+1)*rscd,
+                                       Q8act,nbd,&r0,&r1);
+        else        dot_q4_0rs_2row(qd+(size_t)i*rqsd,sd+(size_t)i*rscd,
+                                    qd+(size_t)(i+1)*rqsd,sd+(size_t)(i+1)*rscd,
+                                    hb,Kd,&r0,&r1);
+        x[i]+=r0; x[i+1]+=r1;
+      } else {
+        x[i]+=wd_fast?dot_q4_0rs_q8(qd+(size_t)i*rqsd,sd+(size_t)i*rscd,Q8act,nbd)
+                     :dot_q4_0rs(qd+(size_t)i*rqsd,sd+(size_t)i*rscd,hb,Kd);
+      }
+    }
+  } else if(wd_fast && Wd->type==T_Q4_1){
+    const block_q4_1 *bd=(const block_q4_1*)Wd->data;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+    for(int i=0;i<Md;i+=4){
+      if(i+3<Md){
+        float r0=0.0f, r1=0.0f, r2=0.0f, r3=0.0f;
+        dot_q4_1_4row_q8(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4,
+                         bd+(size_t)(i+2)*wd_nblk_q4, bd+(size_t)(i+3)*wd_nblk_q4,
+                         Q8act, wd_nblk_q4, &r0, &r1, &r2, &r3);
+        x[i]+=r0; x[i+1]+=r1; x[i+2]+=r2; x[i+3]+=r3;
+      } else {
+        for(int j=i;j<Md;j++) x[j]+=dot_q4_1_q8(bd+(size_t)j*wd_nblk_q4, Q8act, wd_nblk_q4);
+      }
+    }
+  } else if(Wd->type==T_Q4_1){
+    const block_q4_1 *bd=(const block_q4_1*)Wd->data;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+    for(int i=0;i<Md;i+=2){
+      if(i+1<Md){
+        float r0=0.0f, r1=0.0f;
+        if(wd_use_sy) dot_q4_1_2row_sy(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, sy_buf, Kd, &r0, &r1);
+        else          dot_q4_1_2row(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, Kd, &r0, &r1);
+        x[i]+=r0; x[i+1]+=r1;
+      } else {
+        x[i]+=dot_q4_1(bd+(size_t)i*wd_nblk_q4, hb, Kd);
+      }
+    }
+  } else if(wd_fast && Wd->type==T_Q4_0){
+    const block_q4_0 *bd=(const block_q4_0*)Wd->data;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+    for(int i=0;i<Md;i+=4){
+      if(i+3<Md){
+        float r0=0.0f, r1=0.0f, r2=0.0f, r3=0.0f;
+        dot_q4_0_4row_q8(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4,
+                         bd+(size_t)(i+2)*wd_nblk_q4, bd+(size_t)(i+3)*wd_nblk_q4,
+                         Q8act, wd_nblk_q4, &r0, &r1, &r2, &r3);
+        x[i]+=r0; x[i+1]+=r1; x[i+2]+=r2; x[i+3]+=r3;
+      } else {
+        for(int j=i;j<Md;j++) x[j]+=dot_q4_0_q8(bd+(size_t)j*wd_nblk_q4, Q8act, wd_nblk_q4);
+      }
+    }
+  } else {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+    for(int i=0;i<Md;i++){
+      gemv_pf_row(Wd,i,pfd,Md);
+      x[i]+=gemv_row_q8(Wd,hb,wd_fast?Q8act:NULL,i);
+    }
+  }
+}
+
 static void mlp(int layer) {
   const Tensor *Wg=&W[layer].ffn_gate, *Wu=&W[layer].ffn_up, *Wd=&W[layer].ffn_down;
   if(g_streaming){
@@ -7855,11 +8139,16 @@ static void mlp(int layer) {
   const block_q8_act *qx=NULL;
   if(g_fast_int8 && (K/QK4)<=MAX_Q8_ACT_BLK){ quant_x_q8_0(xb,Q8act,K); qx=Q8act; }
   float sy_buf[1024];
-  int wd_nblk_q4=Kd/QK4;
+  int wd_nblk_q4=Kd/QK4, wd_nblk_k=Kd/QK_K;
   int wd_fast=(g_fast_int8 && wd_nblk_q4<=MAX_Q8_ACT_BLK &&
-               (Wd->type==T_Q4_0RS || Wd->type==T_Q4_0 || Wd->type==T_Q4_1 ||
+               (Wd->type==T_Q4_0RS || Wd->type==T_Q4_0 || Wd->type==T_Q4_0R4 ||
+                Wd->type==T_Q4_1 || Wd->type==T_Q4_1R4 ||
                 Wd->type==T_Q5_K || Wd->type==T_Q6_K));
-  int wd_use_sy=(!wd_fast && Wd->type==T_Q4_1 && wd_nblk_q4<=1024);
+  int wd_fast_k=(g_fast_int8 && (Kd%QK_K)==0 && wd_nblk_k<=MAX_Q8_K_ACT_BLK &&
+                 (Wd->type==T_Q4_KR2 || Wd->type==T_Q4_K ||
+                  (Wd->type==T_Q5_KR2 && !g_dynamic_int8)));
+  int wd_use_sy=(!wd_fast && !wd_fast_k && wd_nblk_q4<=1024 &&
+                 (Wd->type==T_Q4_1 || Wd->type==T_Q4_KR2 || Wd->type==T_Q5_KR2));
   if(gate_up_ok){
     int nb=(int)q4r_nb(K);
     int il=(Wg->type==T_Q4_0RSI);
@@ -7945,95 +8234,7 @@ static void mlp(int layer) {
         hb[i]=silu_one(gv)*uv;
       }
 #endif
-      if(wd_use_sy){
-#ifdef _OPENMP
-#pragma omp single
-#endif
-        compute_sy_buf(hb,sy_buf,wd_nblk_q4);
-      } else if(wd_fast){
-#ifdef _OPENMP
-#pragma omp single
-#endif
-        quant_x_q8_0(hb,Q8act,Kd);
-      }
-      if(Wd->type==T_Q4_0RS){
-        int nbd=(int)q4r_nb(Kd); size_t rqsd=(size_t)nbd*16, rscd=(size_t)nbd;
-        const uint8_t *qd=(const uint8_t*)Wd->data;
-        const uint16_t *sd=(const uint16_t*)Wd->scales;
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-        for(int i=0;i<Md;i+=2){
-          if(i+1<Md){
-            float r0=0.0f, r1=0.0f;
-            if(wd_fast) dot_q4_0rs_2row_q8(qd+(size_t)i*rqsd,sd+(size_t)i*rscd,
-                                           qd+(size_t)(i+1)*rqsd,sd+(size_t)(i+1)*rscd,
-                                           Q8act,nbd,&r0,&r1);
-            else        dot_q4_0rs_2row(qd+(size_t)i*rqsd,sd+(size_t)i*rscd,
-                                        qd+(size_t)(i+1)*rqsd,sd+(size_t)(i+1)*rscd,
-                                        hb,Kd,&r0,&r1);
-            x[i]+=r0; x[i+1]+=r1;
-          } else {
-            x[i]+=wd_fast?dot_q4_0rs_q8(qd+(size_t)i*rqsd,sd+(size_t)i*rscd,Q8act,nbd)
-                         :dot_q4_0rs(qd+(size_t)i*rqsd,sd+(size_t)i*rscd,hb,Kd);
-          }
-        }
-      } else if(wd_fast && Wd->type==T_Q4_1){
-        const block_q4_1 *bd=(const block_q4_1*)Wd->data;
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-        for(int i=0;i<Md;i+=4){
-          if(i+3<Md){
-            float r0=0.0f, r1=0.0f, r2=0.0f, r3=0.0f;
-            dot_q4_1_4row_q8(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4,
-                             bd+(size_t)(i+2)*wd_nblk_q4, bd+(size_t)(i+3)*wd_nblk_q4,
-                             Q8act, wd_nblk_q4, &r0, &r1, &r2, &r3);
-            x[i]+=r0; x[i+1]+=r1; x[i+2]+=r2; x[i+3]+=r3;
-          } else {
-            for(int j=i;j<Md;j++) x[j]+=dot_q4_1_q8(bd+(size_t)j*wd_nblk_q4, Q8act, wd_nblk_q4);
-          }
-        }
-      } else if(Wd->type==T_Q4_1){
-        const block_q4_1 *bd=(const block_q4_1*)Wd->data;
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-        for(int i=0;i<Md;i+=2){
-          if(i+1<Md){
-            float r0=0.0f, r1=0.0f;
-            if(wd_use_sy) dot_q4_1_2row_sy(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, sy_buf, Kd, &r0, &r1);
-            else          dot_q4_1_2row(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, Kd, &r0, &r1);
-            x[i]+=r0; x[i+1]+=r1;
-          } else {
-            x[i]+=dot_q4_1(bd+(size_t)i*wd_nblk_q4, hb, Kd);
-          }
-        }
-      } else if(wd_fast && Wd->type==T_Q4_0){
-        const block_q4_0 *bd=(const block_q4_0*)Wd->data;
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-        for(int i=0;i<Md;i+=4){
-          if(i+3<Md){
-            float r0=0.0f, r1=0.0f, r2=0.0f, r3=0.0f;
-            dot_q4_0_4row_q8(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4,
-                             bd+(size_t)(i+2)*wd_nblk_q4, bd+(size_t)(i+3)*wd_nblk_q4,
-                             Q8act, wd_nblk_q4, &r0, &r1, &r2, &r3);
-            x[i]+=r0; x[i+1]+=r1; x[i+2]+=r2; x[i+3]+=r3;
-          } else {
-            for(int j=i;j<Md;j++) x[j]+=dot_q4_0_q8(bd+(size_t)j*wd_nblk_q4, Q8act, wd_nblk_q4);
-          }
-        }
-      } else {
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-        for(int i=0;i<Md;i++){
-          gemv_pf_row(Wd,i,pfd,Md);
-          x[i]+=gemv_row_q8(Wd,hb,wd_fast?Q8act:NULL,i);
-        }
-      }
+      mlp_down_omp(Wd, Md, Kd, wd_nblk_q4, wd_fast, wd_fast_k, wd_use_sy, sy_buf, pfd);
     }
     return;
   }
@@ -8041,6 +8242,25 @@ static void mlp(int layer) {
   int nb_gu=K/QK4;
   const block_q4_0 *bg_q4=q4_pair?(const block_q4_0*)Wg->data:NULL;
   const block_q4_0 *bu_q4=q4_pair?(const block_q4_0*)Wu->data:NULL;
+#if defined(CWEN_AVX512) || defined(__AVX2__)
+  int q4r4_pair=(Wg->type==T_Q4_0R4 && Wu->type==T_Q4_0R4 && Wg->ne0==Wu->ne0 && (M&3)==0);
+  int q4kr2_pair=(Wg->type==T_Q4_KR2 && Wu->type==T_Q4_KR2 && Wg->ne0==Wu->ne0 && (M&1)==0);
+  const block_q8_K *qxk=NULL;
+  float sy_gu[1024];
+  int gu_use_sy=0;
+  if(q4kr2_pair){
+    if(g_fast_int8 && (K%QK_K)==0 && (K/QK_K)<=MAX_Q8_K_ACT_BLK){
+      quant_x_q8_K(xb,Q8k_act,K); qxk=Q8k_act;
+    } else if(nb_gu<=1024){
+      compute_sy_buf(xb,sy_gu,nb_gu); gu_use_sy=1;
+    }
+  }
+  int nbk_gu=K/QK_K;
+  const block_q4_0r4 *bg_r4=q4r4_pair?(const block_q4_0r4*)Wg->data:NULL;
+  const block_q4_0r4 *bu_r4=q4r4_pair?(const block_q4_0r4*)Wu->data:NULL;
+  const block_q4_kr2 *bg_kr2=q4kr2_pair?(const block_q4_kr2*)Wg->data:NULL;
+  const block_q4_kr2 *bu_kr2=q4kr2_pair?(const block_q4_kr2*)Wu->data:NULL;
+#endif
 #ifdef _OPENMP
 #pragma omp parallel
 #endif
@@ -8052,7 +8272,34 @@ static void mlp(int layer) {
     for(int i=0;i<M;i+=16){
       float gbuf[16] __attribute__((aligned(64))), ubuf[16] __attribute__((aligned(64)));
       int lim=i+16<=M?16:(M-i);
-      if(q4_pair){
+      if(q4r4_pair && (lim&3)==0){
+        for(int k=0;k<lim;k+=4){
+          int g=(i+k)>>2;
+          if(qx){
+            dot_q4_0r4_4row_q8(bg_r4+(size_t)g*nb_gu, qx, nb_gu, gbuf+k, gbuf+k+1, gbuf+k+2, gbuf+k+3);
+            dot_q4_0r4_4row_q8(bu_r4+(size_t)g*nb_gu, qx, nb_gu, ubuf+k, ubuf+k+1, ubuf+k+2, ubuf+k+3);
+          } else {
+            dot_q4_0r4_4row(bg_r4+(size_t)g*nb_gu, xb, K, gbuf+k, gbuf+k+1, gbuf+k+2, gbuf+k+3);
+            dot_q4_0r4_4row(bu_r4+(size_t)g*nb_gu, xb, K, ubuf+k, ubuf+k+1, ubuf+k+2, ubuf+k+3);
+          }
+        }
+      } else if(q4kr2_pair && (lim&1)==0){
+        for(int k=0;k<lim;k+=2){
+          int g=(i+k)>>1;
+          if(qxk){
+            dot_q4_kr2_2row_q8k(bg_kr2+(size_t)g*nbk_gu, qxk, K, gbuf+k, gbuf+k+1);
+            dot_q4_kr2_2row_q8k(bu_kr2+(size_t)g*nbk_gu, qxk, K, ubuf+k, ubuf+k+1);
+          } else if(gu_use_sy){
+            dot_q4_kr2_2row_sy(bg_kr2+(size_t)g*nbk_gu, xb, sy_gu, K, gbuf+k, gbuf+k+1);
+            dot_q4_kr2_2row_sy(bu_kr2+(size_t)g*nbk_gu, xb, sy_gu, K, ubuf+k, ubuf+k+1);
+          } else {
+            gbuf[k]=dot_q4_kr2_row(bg_kr2+(size_t)g*nbk_gu, 0, xb, K);
+            gbuf[k+1]=dot_q4_kr2_row(bg_kr2+(size_t)g*nbk_gu, 1, xb, K);
+            ubuf[k]=dot_q4_kr2_row(bu_kr2+(size_t)g*nbk_gu, 0, xb, K);
+            ubuf[k+1]=dot_q4_kr2_row(bu_kr2+(size_t)g*nbk_gu, 1, xb, K);
+          }
+        }
+      } else if(q4_pair){
         for(int k=0;k<lim;k+=2){
           int r=i+k;
           if(k+1<lim){
@@ -8089,7 +8336,34 @@ static void mlp(int layer) {
     for(int i=0;i<M;i+=8){
       float gbuf[8] __attribute__((aligned(32))), ubuf[8] __attribute__((aligned(32)));
       int lim=i+8<=M?8:(M-i);
-      if(q4_pair){
+      if(q4r4_pair && (lim&3)==0){
+        for(int k=0;k<lim;k+=4){
+          int g=(i+k)>>2;
+          if(qx){
+            dot_q4_0r4_4row_q8(bg_r4+(size_t)g*nb_gu, qx, nb_gu, gbuf+k, gbuf+k+1, gbuf+k+2, gbuf+k+3);
+            dot_q4_0r4_4row_q8(bu_r4+(size_t)g*nb_gu, qx, nb_gu, ubuf+k, ubuf+k+1, ubuf+k+2, ubuf+k+3);
+          } else {
+            dot_q4_0r4_4row(bg_r4+(size_t)g*nb_gu, xb, K, gbuf+k, gbuf+k+1, gbuf+k+2, gbuf+k+3);
+            dot_q4_0r4_4row(bu_r4+(size_t)g*nb_gu, xb, K, ubuf+k, ubuf+k+1, ubuf+k+2, ubuf+k+3);
+          }
+        }
+      } else if(q4kr2_pair && (lim&1)==0){
+        for(int k=0;k<lim;k+=2){
+          int g=(i+k)>>1;
+          if(qxk){
+            dot_q4_kr2_2row_q8k(bg_kr2+(size_t)g*nbk_gu, qxk, K, gbuf+k, gbuf+k+1);
+            dot_q4_kr2_2row_q8k(bu_kr2+(size_t)g*nbk_gu, qxk, K, ubuf+k, ubuf+k+1);
+          } else if(gu_use_sy){
+            dot_q4_kr2_2row_sy(bg_kr2+(size_t)g*nbk_gu, xb, sy_gu, K, gbuf+k, gbuf+k+1);
+            dot_q4_kr2_2row_sy(bu_kr2+(size_t)g*nbk_gu, xb, sy_gu, K, ubuf+k, ubuf+k+1);
+          } else {
+            gbuf[k]=dot_q4_kr2_row(bg_kr2+(size_t)g*nbk_gu, 0, xb, K);
+            gbuf[k+1]=dot_q4_kr2_row(bg_kr2+(size_t)g*nbk_gu, 1, xb, K);
+            ubuf[k]=dot_q4_kr2_row(bu_kr2+(size_t)g*nbk_gu, 0, xb, K);
+            ubuf[k+1]=dot_q4_kr2_row(bu_kr2+(size_t)g*nbk_gu, 1, xb, K);
+          }
+        }
+      } else if(q4_pair){
         for(int k=0;k<lim;k+=2){
           int r=i+k;
           if(k+1<lim){
@@ -8137,73 +8411,7 @@ static void mlp(int layer) {
       }
     }
 #endif
-    if(wd_use_sy){
-#ifdef _OPENMP
-#pragma omp single
-#endif
-      compute_sy_buf(hb,sy_buf,wd_nblk_q4);
-    } else if(wd_fast){
-#ifdef _OPENMP
-#pragma omp single
-#endif
-      quant_x_q8_0(hb,Q8act,Kd);
-    }
-    if(wd_fast && Wd->type==T_Q4_1){
-      const block_q4_1 *bd=(const block_q4_1*)Wd->data;
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-      for(int i=0;i<Md;i+=4){
-        if(i+3<Md){
-          float r0=0.0f, r1=0.0f, r2=0.0f, r3=0.0f;
-          dot_q4_1_4row_q8(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4,
-                           bd+(size_t)(i+2)*wd_nblk_q4, bd+(size_t)(i+3)*wd_nblk_q4,
-                           Q8act, wd_nblk_q4, &r0, &r1, &r2, &r3);
-          x[i]+=r0; x[i+1]+=r1; x[i+2]+=r2; x[i+3]+=r3;
-        } else {
-          for(int j=i;j<Md;j++) x[j]+=dot_q4_1_q8(bd+(size_t)j*wd_nblk_q4, Q8act, wd_nblk_q4);
-        }
-      }
-    } else if(Wd->type==T_Q4_1){
-      const block_q4_1 *bd=(const block_q4_1*)Wd->data;
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-      for(int i=0;i<Md;i+=2){
-        if(i+1<Md){
-          float r0=0.0f, r1=0.0f;
-          if(wd_use_sy) dot_q4_1_2row_sy(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, sy_buf, Kd, &r0, &r1);
-          else          dot_q4_1_2row(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4, hb, Kd, &r0, &r1);
-          x[i]+=r0; x[i+1]+=r1;
-        } else {
-          x[i]+=dot_q4_1(bd+(size_t)i*wd_nblk_q4, hb, Kd);
-        }
-      }
-    } else if(wd_fast && Wd->type==T_Q4_0){
-      const block_q4_0 *bd=(const block_q4_0*)Wd->data;
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-      for(int i=0;i<Md;i+=4){
-        if(i+3<Md){
-          float r0=0.0f, r1=0.0f, r2=0.0f, r3=0.0f;
-          dot_q4_0_4row_q8(bd+(size_t)i*wd_nblk_q4, bd+(size_t)(i+1)*wd_nblk_q4,
-                           bd+(size_t)(i+2)*wd_nblk_q4, bd+(size_t)(i+3)*wd_nblk_q4,
-                           Q8act, wd_nblk_q4, &r0, &r1, &r2, &r3);
-          x[i]+=r0; x[i+1]+=r1; x[i+2]+=r2; x[i+3]+=r3;
-        } else {
-          for(int j=i;j<Md;j++) x[j]+=dot_q4_0_q8(bd+(size_t)j*wd_nblk_q4, Q8act, wd_nblk_q4);
-        }
-      }
-    } else {
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-      for(int i=0;i<Md;i++){
-        gemv_pf_row(Wd,i,pfd,Md);
-        x[i]+=gemv_row_q8(Wd,hb,wd_fast?Q8act:NULL,i);
-      }
-    }
+    mlp_down_omp(Wd, Md, Kd, wd_nblk_q4, wd_fast, wd_fast_k, wd_use_sy, sy_buf, pfd);
   }
 #endif
 }
@@ -8224,6 +8432,15 @@ static void layer_linear(int layer) {
   int use_omp=gemv_use_omp(Mq,K)||gemv_use_omp(Mz,Wz->ne0);
   const block_q8_act *qx=NULL;
   if(g_fast_int8 && (K/QK4)<=MAX_Q8_ACT_BLK){ quant_x_q8_0(xb,Q8act,K); qx=Q8act; }
+  const block_q8_K *qxk=NULL;
+  float sy_lin[1024]; int lin_use_sy=0;
+  if(Wq->type==T_Q4_KR2 || Wz->type==T_Q4_KR2){
+    if(g_fast_int8 && (K%QK_K)==0 && (K/QK_K)<=MAX_Q8_K_ACT_BLK){
+      quant_x_q8_K(xb,Q8k_act,K); qxk=Q8k_act;
+    } else if((K/QK4)<=1024){
+      compute_sy_buf(xb,sy_lin,K/QK4); lin_use_sy=1;
+    }
+  }
 #ifdef _OPENMP
 #pragma omp parallel if(use_omp)
 #endif
@@ -8274,7 +8491,30 @@ static void layer_linear(int layer) {
         }
       }
     } else {
-      if(qx && Wq->type==T_Q4_0){
+      if(Wq->type==T_Q4_0R4){
+        const block_q4_0r4 *bq=(const block_q4_0r4*)Wq->data;
+        int nb=(int)q4r_nb(K), ng=Mq/4;
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+        for(int g=0;g<ng;g++){
+          int i=g*4;
+          if(qx) dot_q4_0r4_4row_q8(bq+(size_t)g*nb,qx,nb,qkvb+i,qkvb+i+1,qkvb+i+2,qkvb+i+3);
+          else   dot_q4_0r4_4row(bq+(size_t)g*nb,xb,K,qkvb+i,qkvb+i+1,qkvb+i+2,qkvb+i+3);
+        }
+      } else if(Wq->type==T_Q4_KR2){
+        const block_q4_kr2 *bq=(const block_q4_kr2*)Wq->data;
+        int nbk=K/QK_K, ng=Mq/2;
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+        for(int g=0;g<ng;g++){
+          int i=g*2;
+          if(qxk) dot_q4_kr2_2row_q8k(bq+(size_t)g*nbk,qxk,K,qkvb+i,qkvb+i+1);
+          else if(lin_use_sy) dot_q4_kr2_2row_sy(bq+(size_t)g*nbk,xb,sy_lin,K,qkvb+i,qkvb+i+1);
+          else { qkvb[i]=dot_q4_kr2_row(bq+(size_t)g*nbk,0,xb,K); qkvb[i+1]=dot_q4_kr2_row(bq+(size_t)g*nbk,1,xb,K); }
+        }
+      } else if(qx && Wq->type==T_Q4_0){
         const block_q4_0 *bq=(const block_q4_0*)Wq->data;
         size_t rb=row_bytes(T_Q4_0,K); int nb=K/QK4;
 #ifdef _OPENMP
@@ -8310,7 +8550,30 @@ static void layer_linear(int layer) {
 #endif
         for(int i=0;i<Mq;i++){ gemv_pf_row(Wq,i,pfd,Mq); qkvb[i]=gemv_row_q8(Wq,xb,qx,i); }
       }
-      if(qx && Wz->type==T_Q4_0){
+      if(Wz->type==T_Q4_0R4){
+        const block_q4_0r4 *bz=(const block_q4_0r4*)Wz->data;
+        int Kz=Wz->ne0, nb=(int)q4r_nb(Kz), ng=Mz/4;
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+        for(int g=0;g<ng;g++){
+          int i=g*4;
+          if(qx) dot_q4_0r4_4row_q8(bz+(size_t)g*nb,qx,nb,zb+i,zb+i+1,zb+i+2,zb+i+3);
+          else   dot_q4_0r4_4row(bz+(size_t)g*nb,xb,Kz,zb+i,zb+i+1,zb+i+2,zb+i+3);
+        }
+      } else if(Wz->type==T_Q4_KR2){
+        const block_q4_kr2 *bz=(const block_q4_kr2*)Wz->data;
+        int Kz=Wz->ne0, nbk=Kz/QK_K, ng=Mz/2;
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+        for(int g=0;g<ng;g++){
+          int i=g*2;
+          if(qxk) dot_q4_kr2_2row_q8k(bz+(size_t)g*nbk,qxk,Kz,zb+i,zb+i+1);
+          else if(lin_use_sy && Kz==K) dot_q4_kr2_2row_sy(bz+(size_t)g*nbk,xb,sy_lin,Kz,zb+i,zb+i+1);
+          else { zb[i]=dot_q4_kr2_row(bz+(size_t)g*nbk,0,xb,Kz); zb[i+1]=dot_q4_kr2_row(bz+(size_t)g*nbk,1,xb,Kz); }
+        }
+      } else if(qx && Wz->type==T_Q4_0){
         const block_q4_0 *bz=(const block_q4_0*)Wz->data;
         int Kz=Wz->ne0; size_t rb=row_bytes(T_Q4_0,Kz); int nb=Kz/QK4;
 #ifdef _OPENMP
@@ -8819,6 +9082,15 @@ static void layer_full(int layer) {
   int use_omp=gemv_use_omp(Mq,K)||gemv_use_omp(Mk,Wk->ne0);
   const block_q8_act *qx=NULL;
   if(g_fast_int8 && (K/QK4)<=MAX_Q8_ACT_BLK){ quant_x_q8_0(xb,Q8act,K); qx=Q8act; }
+  const block_q8_K *qxk=NULL;
+  float sy_full[1024]; int full_use_sy=0;
+  if(Wq->type==T_Q4_KR2 || Wk->type==T_Q4_KR2 || Wv->type==T_Q4_KR2){
+    if(g_fast_int8 && (K%QK_K)==0 && (K/QK_K)<=MAX_Q8_K_ACT_BLK){
+      quant_x_q8_K(xb,Q8k_act,K); qxk=Q8k_act;
+    } else if((K/QK4)<=1024){
+      compute_sy_buf(xb,sy_full,K/QK4); full_use_sy=1;
+    }
+  }
 #ifdef _OPENMP
 #pragma omp parallel if(use_omp)
 #endif
@@ -8841,6 +9113,29 @@ static void layer_full(int layer) {
           qfull_g[i]=qx?dot_q4_0rs_q8(qq+(size_t)i*rqs,sq+(size_t)i*rsc,qx,nb)
                        :dot_q4_0rs(qq+(size_t)i*rqs,sq+(size_t)i*rsc,xb,K);
         }
+      }
+    } else if(Wq->type==T_Q4_0R4){
+      const block_q4_0r4 *bq=(const block_q4_0r4*)Wq->data;
+      int nb=(int)q4r_nb(K), ng=Mq/4;
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+      for(int g=0;g<ng;g++){
+        int i=g*4;
+        if(qx) dot_q4_0r4_4row_q8(bq+(size_t)g*nb,qx,nb,qfull_g+i,qfull_g+i+1,qfull_g+i+2,qfull_g+i+3);
+        else   dot_q4_0r4_4row(bq+(size_t)g*nb,xb,K,qfull_g+i,qfull_g+i+1,qfull_g+i+2,qfull_g+i+3);
+      }
+    } else if(Wq->type==T_Q4_KR2){
+      const block_q4_kr2 *bq=(const block_q4_kr2*)Wq->data;
+      int nbk=K/QK_K, ng=Mq/2;
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+      for(int g=0;g<ng;g++){
+        int i=g*2;
+        if(qxk) dot_q4_kr2_2row_q8k(bq+(size_t)g*nbk,qxk,K,qfull_g+i,qfull_g+i+1);
+        else if(full_use_sy) dot_q4_kr2_2row_sy(bq+(size_t)g*nbk,xb,sy_full,K,qfull_g+i,qfull_g+i+1);
+        else { qfull_g[i]=dot_q4_kr2_row(bq+(size_t)g*nbk,0,xb,K); qfull_g[i+1]=dot_q4_kr2_row(bq+(size_t)g*nbk,1,xb,K); }
       }
     } else if(qx && Wq->type==T_Q4_0){
       const block_q4_0 *bq=(const block_q4_0*)Wq->data;
@@ -8903,6 +9198,41 @@ static void layer_full(int layer) {
           if(il) dot_q4_0rsi_2mat(qk+(size_t)i*rqs,sk+(size_t)i*rsc,xb,Kk,kh+i,vh+i);
           else   dot_q4_0rs_2mat(qk+(size_t)i*rqs,sk+(size_t)i*rsc,
                                  qv+(size_t)i*rqs,sv+(size_t)i*rsc,xb,Kk,kh+i,vh+i);
+        }
+      }
+    } else if(Wk->type==T_Q4_0R4 && Wv->type==T_Q4_0R4){
+      int Kk=Wk->ne0, nb=(int)q4r_nb(Kk), ng=Mk/4;
+      const block_q4_0r4 *bk=(const block_q4_0r4*)Wk->data, *bv=(const block_q4_0r4*)Wv->data;
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+      for(int g=0;g<ng;g++){
+        int i=g*4;
+        if(qx){
+          dot_q4_0r4_4row_q8(bk+(size_t)g*nb,qx,nb,kh+i,kh+i+1,kh+i+2,kh+i+3);
+          dot_q4_0r4_4row_q8(bv+(size_t)g*nb,qx,nb,vh+i,vh+i+1,vh+i+2,vh+i+3);
+        } else {
+          dot_q4_0r4_4row(bk+(size_t)g*nb,xb,Kk,kh+i,kh+i+1,kh+i+2,kh+i+3);
+          dot_q4_0r4_4row(bv+(size_t)g*nb,xb,Kk,vh+i,vh+i+1,vh+i+2,vh+i+3);
+        }
+      }
+    } else if(Wk->type==T_Q4_KR2 && Wv->type==T_Q4_KR2){
+      int Kk=Wk->ne0, nbk=Kk/QK_K, ng=Mk/2;
+      const block_q4_kr2 *bk=(const block_q4_kr2*)Wk->data, *bv=(const block_q4_kr2*)Wv->data;
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+      for(int g=0;g<ng;g++){
+        int i=g*2;
+        if(qxk){
+          dot_q4_kr2_2row_q8k(bk+(size_t)g*nbk,qxk,Kk,kh+i,kh+i+1);
+          dot_q4_kr2_2row_q8k(bv+(size_t)g*nbk,qxk,Kk,vh+i,vh+i+1);
+        } else if(full_use_sy && Kk==K){
+          dot_q4_kr2_2row_sy(bk+(size_t)g*nbk,xb,sy_full,Kk,kh+i,kh+i+1);
+          dot_q4_kr2_2row_sy(bv+(size_t)g*nbk,xb,sy_full,Kk,vh+i,vh+i+1);
+        } else {
+          kh[i]=dot_q4_kr2_row(bk+(size_t)g*nbk,0,xb,Kk); kh[i+1]=dot_q4_kr2_row(bk+(size_t)g*nbk,1,xb,Kk);
+          vh[i]=dot_q4_kr2_row(bv+(size_t)g*nbk,0,xb,Kk); vh[i+1]=dot_q4_kr2_row(bv+(size_t)g*nbk,1,xb,Kk);
         }
       }
     } else if(Wk->type==T_Q4_0 && Wv->type==T_Q4_0){
