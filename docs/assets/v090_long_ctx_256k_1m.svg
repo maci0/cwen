@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420">
+<rect width="960" height="420" rx="12" fill="#0d1117"/>
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace; fill: #e6edf3; }
+  .title { font-size: 16px; font-weight: 700; }
+  .sub { font-size: 11px; fill: #8b949e; }
+  .ax { font-size: 10px; fill: #8b949e; }
+  .lbl { font-size: 10px; font-weight: 600; }
+  .grid { stroke: #21262d; stroke-width: 1; }
+</style>
+<text x="24" y="30" class="title">cwen v0.9.0 — Long-Context Scaling: 4K to 262,144 (Native) &amp; 1,048,576 (YaRN 4x)</text>
+<text x="24" y="48" class="sub">Qwen3.8-27B (L_FULL=16, NKV=4, HD=256) • 2-vCPU AVX2+FMA • FlashDecoding Split-K + Sparse-V + DeltaS KV Eviction</text>
+
+<text x="68" y="66" class="lbl" fill="#79c0ff">16-Layer Attention Decode Latency (ms/tok, log)</text>
+<line x1="68" y1="307.5" x2="470" y2="307.5" class="grid"/>
+<text x="60" y="310.5" text-anchor="end" class="ax">50ms</text>
+<line x1="68" y1="282.4" x2="470" y2="282.4" class="grid"/>
+<text x="60" y="285.4" text-anchor="end" class="ax">100ms</text>
+<line x1="68" y1="224.2" x2="470" y2="224.2" class="grid"/>
+<text x="60" y="227.2" text-anchor="end" class="ax">500ms</text>
+<line x1="68" y1="199.1" x2="470" y2="199.1" class="grid"/>
+<text x="60" y="202.1" text-anchor="end" class="ax">1s</text>
+<line x1="68" y1="140.8" x2="470" y2="140.8" class="grid"/>
+<text x="60" y="143.8" text-anchor="end" class="ax">5s</text>
+<line x1="68" y1="90.7" x2="470" y2="90.7" class="grid"/>
+<text x="60" y="93.7" text-anchor="end" class="ax">20s</text>
+<line x1="68.0" y1="76" x2="68.0" y2="326" class="grid"/>
+<text x="68.0" y="342" text-anchor="middle" class="ax">4K</text>
+<line x1="148.4" y1="76" x2="148.4" y2="326" class="grid"/>
+<text x="148.4" y="342" text-anchor="middle" class="ax">32K</text>
+<line x1="228.8" y1="76" x2="228.8" y2="326" class="grid"/>
+<text x="228.8" y="342" text-anchor="middle" class="ax">64K</text>
+<line x1="309.2" y1="76" x2="309.2" y2="326" class="grid"/>
+<text x="309.2" y="342" text-anchor="middle" class="ax">128K</text>
+<line x1="389.6" y1="76" x2="389.6" y2="326" class="grid"/>
+<text x="389.6" y="342" text-anchor="middle" class="ax">256K</text>
+<text x="389.6" y="354" text-anchor="middle" class="ax" fill="#58a6ff">(Native)</text>
+<line x1="470.0" y1="76" x2="470.0" y2="326" class="grid"/>
+<text x="470.0" y="342" text-anchor="middle" class="ax">1M</text>
+<text x="470.0" y="354" text-anchor="middle" class="ax" fill="#58a6ff">(YaRN)</text>
+<polyline fill="none" stroke="#38bdf8" stroke-width="2.4" points="68.0,298.0 148.4,212.6 228.8,189.0 309.2,165.0 389.6,138.8 470.0,91.5"/>
+<circle cx="68.0" cy="298.0" r="3.6" fill="#38bdf8"/>
+<circle cx="148.4" cy="212.6" r="3.6" fill="#38bdf8"/>
+<circle cx="228.8" cy="189.0" r="3.6" fill="#38bdf8"/>
+<circle cx="309.2" cy="165.0" r="3.6" fill="#38bdf8"/>
+<circle cx="389.6" cy="138.8" r="3.6" fill="#38bdf8"/>
+<circle cx="470.0" cy="91.5" r="3.6" fill="#38bdf8"/>
+<polyline fill="none" stroke="#a78bfa" stroke-width="2.4" stroke-dasharray="5,3" points="68.0,301.0 148.4,214.8 228.8,193.3 309.2,169.3 389.6,145.7 470.0,94.8"/>
+<circle cx="68.0" cy="301.0" r="3.6" fill="#a78bfa"/>
+<circle cx="148.4" cy="214.8" r="3.6" fill="#a78bfa"/>
+<circle cx="228.8" cy="193.3" r="3.6" fill="#a78bfa"/>
+<circle cx="309.2" cy="169.3" r="3.6" fill="#a78bfa"/>
+<circle cx="389.6" cy="145.7" r="3.6" fill="#a78bfa"/>
+<circle cx="470.0" cy="94.8" r="3.6" fill="#a78bfa"/>
+<polyline fill="none" stroke="#34d399" stroke-width="2.4" points="68.0,303.9 148.4,222.2 228.8,196.7 309.2,172.2 389.6,147.1 470.0,98.0"/>
+<circle cx="68.0" cy="303.9" r="3.6" fill="#34d399"/>
+<circle cx="148.4" cy="222.2" r="3.6" fill="#34d399"/>
+<circle cx="228.8" cy="196.7" r="3.6" fill="#34d399"/>
+<circle cx="309.2" cy="172.2" r="3.6" fill="#34d399"/>
+<circle cx="389.6" cy="147.1" r="3.6" fill="#34d399"/>
+<circle cx="470.0" cy="98.0" r="3.6" fill="#34d399"/>
+<polyline fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-dasharray="6,3" points="68.0,303.9 148.4,303.9 228.8,303.9 309.2,303.9 389.6,303.9 470.0,303.9"/>
+<circle cx="68.0" cy="303.9" r="3.6" fill="#fbbf24"/>
+<circle cx="148.4" cy="303.9" r="3.6" fill="#fbbf24"/>
+<circle cx="228.8" cy="303.9" r="3.6" fill="#fbbf24"/>
+<circle cx="309.2" cy="303.9" r="3.6" fill="#fbbf24"/>
+<circle cx="389.6" cy="303.9" r="3.6" fill="#fbbf24"/>
+<circle cx="470.0" cy="303.9" r="3.6" fill="#fbbf24"/>
+<text x="464.0" y="88.0" text-anchor="end" class="lbl" fill="#34d399">Q8_0: 16.3s @ 1M (-16% vs FP16)</text>
+<text x="464.0" y="293.9" text-anchor="end" class="lbl" fill="#fbbf24">DeltaS 4K: 55.3ms O(1) (354x faster!)</text>
+<text x="540" y="66" class="lbl" fill="#79c0ff">Full-Model KV Cache RAM (GiB, log scale)</text>
+<line x1="540" y1="319.9" x2="926" y2="319.9" class="grid"/>
+<text x="532" y="322.9" text-anchor="end" class="ax">0.1G</text>
+<line x1="540" y1="257.4" x2="926" y2="257.4" class="grid"/>
+<text x="532" y="260.4" text-anchor="end" class="ax">1G</text>
+<line x1="540" y1="194.9" x2="926" y2="194.9" class="grid"/>
+<text x="532" y="197.9" text-anchor="end" class="ax">10G</text>
+<line x1="540" y1="132.4" x2="926" y2="132.4" class="grid"/>
+<text x="532" y="135.4" text-anchor="end" class="ax">100G</text>
+<line x1="540" y1="88.8" x2="926" y2="88.8" class="grid"/>
+<text x="532" y="91.8" text-anchor="end" class="ax">500G</text>
+<text x="635" y="344" text-anchor="middle" class="lbl">256K Native</text>
+<rect x="555.0" y="123.8" width="34" height="202.2" rx="3" fill="#f43f5e" fill-opacity="0.88"/>
+<text x="572.0" y="118.8" text-anchor="middle" class="ax" fill="#f43f5e">137G</text>
+<rect x="595.0" y="182.2" width="34" height="143.8" rx="3" fill="#38bdf8" fill-opacity="0.88"/>
+<text x="612.0" y="177.2" text-anchor="middle" class="ax" fill="#38bdf8">16.0G</text>
+<rect x="635.0" y="199.4" width="34" height="126.6" rx="3" fill="#34d399" fill-opacity="0.88"/>
+<text x="652.0" y="194.4" text-anchor="middle" class="ax" fill="#34d399">8.5G</text>
+<rect x="675.0" y="312.8" width="34" height="13.2" rx="3" fill="#fbbf24" fill-opacity="0.88"/>
+<text x="692.0" y="307.8" text-anchor="middle" class="ax" fill="#fbbf24">0.13G</text>
+<text x="830" y="344" text-anchor="middle" class="lbl">1M YaRN (4x)</text>
+<rect x="750.0" y="86.2" width="34" height="239.8" rx="3" fill="#f43f5e" fill-opacity="0.88"/>
+<text x="767.0" y="81.2" text-anchor="middle" class="ax" fill="#f43f5e">550G</text>
+<rect x="790.0" y="144.6" width="34" height="181.4" rx="3" fill="#38bdf8" fill-opacity="0.88"/>
+<text x="807.0" y="139.6" text-anchor="middle" class="ax" fill="#38bdf8">64.0G</text>
+<rect x="830.0" y="161.7" width="34" height="164.3" rx="3" fill="#34d399" fill-opacity="0.88"/>
+<text x="847.0" y="156.7" text-anchor="middle" class="ax" fill="#34d399">34.0G</text>
+<rect x="870.0" y="312.8" width="34" height="13.2" rx="3" fill="#fbbf24" fill-opacity="0.88"/>
+<text x="887.0" y="307.8" text-anchor="middle" class="ax" fill="#fbbf24">0.13G</text>
+<rect x="28" y="384" width="12" height="12" rx="2" fill="#f43f5e"/>
+<text x="45" y="394" class="ax">v0.1.0 FP32 (64L uncompacted)</text>
+<rect x="247.60000000000002" y="384" width="12" height="12" rx="2" fill="#38bdf8"/>
+<text x="264.6" y="394" class="ax">v0.9.0 FP16 (16L)</text>
+<rect x="390.40000000000003" y="384" width="12" height="12" rx="2" fill="#34d399"/>
+<text x="407.40000000000003" y="394" class="ax">v0.9.0 Q8_0 (sink4)</text>
+<rect x="546.0" y="384" width="12" height="12" rx="2" fill="#a78bfa"/>
+<text x="563.0" y="394" class="ax">v0.9.0 PQ4 (4.5b V)</text>
+<rect x="701.6" y="384" width="12" height="12" rx="2" fill="#fbbf24"/>
+<text x="718.6" y="394" class="ax">v0.9.0 DeltaS Budget=4K (O(1))</text>
+</svg>

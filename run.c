@@ -87,7 +87,7 @@ static void cw_fuzz_exit(int rc){ (void)rc; if(cw_fuzz_armed) longjmp(cw_fuzz_jm
 #endif
 /* ---- dims (Qwen3.8-27B / GGUF qwen35 hybrid; docs/DESIGN.md "Model geometry") ---- */
 enum {
-  H = 5120, I = 17408, V = 248320, L = 64, MAX_SEQ = 32768,
+  H = 5120, I = 17408, V = 248320, L = 64, MAX_SEQ = 1048576,
   NH = 24, NKV = 4, HD = 256, NROT = 64,
   LKH = 16, LVH = 48, LSD = 128, CONV_K = 4, QKV_DIM = 10240,
   FULL_INT = 4, L_FULL = L / FULL_INT, L_LIN = L - L / FULL_INT,
@@ -178,19 +178,42 @@ static float qfull_g[NH*HD*2] __attribute__((aligned(64)));
 static float yatt_g[NH*HD] __attribute__((aligned(64)));
 static float *logits; /* V floats, heap */
 /* GDN state: compacted to L_LIN=48 linear layers via lin_idx(layer) */
-static float *Srec;      /* L_LIN * LVH * LSD * LSD (FP32 default) */
-static uint16_t *Srec16; /* L_LIN * LVH * LSD * LSD (FP16 when CWEN_SREC_F16=1) */
-static int g_srec_f16;   /* CWEN_SREC_F16=1: store GDN recurrent state in FP16 */
+enum { SREC_F32=0, SREC_F16=1, SREC_DAMP=2 };
+#define DAMP_KHI 16
+#define DAMP_KLO (LSD - DAMP_KHI)
+typedef struct {
+  uint8_t    hi_idx[DAMP_KHI];              /* top-16 energy key rows stored in FP16 */
+  uint8_t    lo_idx[DAMP_KLO];              /* remaining 112 key rows stored in Q8_0 */
+  uint8_t    inited;                        /* 0 until first step selects top-16 |k| */
+  uint8_t    pad[63];                       /* 64B alignment for hi_rows */
+  uint16_t   hi_rows[DAMP_KHI][LSD];        /* 16 * 128 * 2 = 4096 B */
+  block_q8_0 lo_rows[DAMP_KLO][LSD / QK4];  /* 112 * 4 * 34 = 15232 B */
+} DampHead; /* 19,520 B/head -> 48*48 = 2304 heads -> 42.9 MiB (-70.2% vs FP32) */
+static float    *Srec;     /* L_LIN * LVH * LSD * LSD (FP32 default) */
+static uint16_t *Srec16;   /* L_LIN * LVH * LSD * LSD (FP16 when CWEN_SREC_F16=1) */
+static DampHead *SrecDamp; /* L_LIN * LVH (mixed FP16/Q8_0 when CWEN_SREC_DAMP=1) */
+static int g_srec_mode;    /* SREC_F32 (default), SREC_F16, or SREC_DAMP */
 static inline size_t srec_bytes(void) {
-  return (size_t)L_LIN * LVH * LSD * LSD * (g_srec_f16 ? sizeof(uint16_t) : sizeof(float));
+  if(g_srec_mode==SREC_DAMP) return (size_t)L_LIN * LVH * sizeof(DampHead);
+  return (size_t)L_LIN * LVH * LSD * LSD * (g_srec_mode==SREC_F16 ? sizeof(uint16_t) : sizeof(float));
 }
-static float *Cstate; /* L_LIN * (CONV_K-1) * QKV_DIM (SoA per layer) */
+static inline void *srec_active_ptr(void) {
+  if(g_srec_mode==SREC_DAMP) return SrecDamp;
+  return (g_srec_mode==SREC_F16) ? (void*)Srec16 : (void*)Srec;
+}
+static float  *Cstate;       /* L_LIN * (CONV_K-1) * QKV_DIM (SoA ring buffer per layer) */
+static uint8_t Cpos[L_LIN];  /* per-layer circular ring head in 0..2 (zero-shift conv1d) */
 /* KV cache: compacted to L_FULL=16 full-attn layers, lazy KV_CHUNK slabs, FP16 default */
 enum { KV_F16=0, KV_F32=1, KV_Q8=2, KV_PQ4=3, KV_SINK_TOKS=4 };
 static void *Kchunk[L_FULL][KV_MAX_CHUNKS];
 static void *Vchunk[L_FULL][KV_MAX_CHUNKS];
 static uint16_t *Ksink, *Vsink; /* FP16 attention-sink slots [L_FULL][KV_SINK_TOKS][NKV*HD] when KV_Q8/KV_PQ4 */
 static int g_kv_mode; /* KV_F16 (default), KV_F32 (CWEN_KV_F32=1), KV_Q8 (CWEN_KV_Q8=1), KV_PQ4 (CWEN_KV_PQ4=1) */
+static int g_kv_budget; /* CWEN_KV_BUDGET=N: DeltaS GDN-drift guided KV eviction cap (0=off) */
+static int kv_n;        /* active KV slots when g_kv_budget > 0 */
+static float *DeltaS_score; /* per-slot accumulated ||Delta S||^2 drift score [g_kv_budget+1] */
+static long long g_deltas_evictions, g_deltas_evicted_toks;
+static int g_prefix_cache;  /* CWEN_PREFIX_CACHE=1: agent-loop prefix checkpoint in server_loop */
 static int g_stream_mode = -1; /* -1=auto, 0=resident, 1=stream (CWEN_STREAM) */
 static int g_streaming;        /* effective weight streaming flag */
 #define MAX_Q8_ACT_BLK 1024
@@ -245,8 +268,10 @@ static float *BXres, *Bxbn, *Bxb2, *Blogits;
 static float *Bqkvb, *Bzb, *Bgdno, *Bhb, *Bhb2;
 static float *Bqh, *Bgateq, *Bkh, *Bvh, *Byatt, *Bqfull;
 static float *Sab, *Sbb;        /* per-position GDN decay/beta */
-static float *SnapS, *SnapC;    /* pre-block GDN snapshots (L_LIN, lazy-allocated) */
+static float    *SnapS, *SnapC; /* pre-block GDN snapshots (L_LIN, lazy-allocated) */
 static uint16_t *SnapS16;       /* FP16 pre-block GDN snapshot (when CWEN_SREC_F16=1) */
+static DampHead *SnapSDamp;     /* DAMP pre-block GDN snapshot (when CWEN_SREC_DAMP=1) */
+static uint8_t   SnapCpos[L_LIN];
 static float *Rpl_qkv, *Rpl_ab, *Rpl_bb; /* saved linear inputs for zero-GEMV rollback */
 static int Rpl_bmax, spec_record_gdn;
 #define BATCH_MAX 8
@@ -254,7 +279,9 @@ static int g_batch = 1;         /* -b B / CWEN_BATCH=B (1..BATCH_MAX) */
 typedef struct {
   float    *Srec;
   uint16_t *Srec16;
+  DampHead *SrecDamp;
   float    *Cstate;
+  uint8_t   Cpos[L_LIN];
   void     *Kchunk[L_FULL][KV_MAX_CHUNKS];
   void     *Vchunk[L_FULL][KV_MAX_CHUNKS];
   uint16_t *Ksink;
@@ -393,9 +420,14 @@ static inline __m256 exp256(__m256 x) {
   y=_mm256_mul_ps(y,_mm256_castsi256_ps(two));
   return _mm256_andnot_ps(under,y);
 }
+static inline __m256 rcp256_nr(__m256 d) {
+  __m256 r = _mm256_rcp_ps(d);
+  /* 1 Newton-Raphson step: r' = r * (2 - d*r), ~23-bit IEEE-754 accuracy */
+  return _mm256_mul_ps(r, _mm256_fnmadd_ps(d, r, _mm256_set1_ps(2.f)));
+}
 static inline __m256 sigmoid256(__m256 x) {
   __m256 one=_mm256_set1_ps(1.f);
-  return _mm256_div_ps(one,_mm256_add_ps(one,exp256(_mm256_sub_ps(_mm256_setzero_ps(),x))));
+  return rcp256_nr(_mm256_add_ps(one,exp256(_mm256_sub_ps(_mm256_setzero_ps(),x))));
 }
 static inline __m256 silu256(__m256 x) {
   return _mm256_mul_ps(x,sigmoid256(x));
@@ -420,9 +452,13 @@ static inline __m512 exp512(__m512 x) {
   y=_mm512_add_ps(y,_mm512_set1_ps(1.f));
   return _mm512_scalef_ps(y,n);
 }
+static inline __m512 rcp512_nr(__m512 d) {
+  __m512 r = _mm512_rcp14_ps(d);
+  return _mm512_mul_ps(r, _mm512_fnmadd_ps(d, r, _mm512_set1_ps(2.f)));
+}
 static inline __m512 sigmoid512(__m512 x) {
   __m512 one=_mm512_set1_ps(1.f);
-  return _mm512_div_ps(one,_mm512_add_ps(one,exp512(_mm512_sub_ps(_mm512_setzero_ps(),x))));
+  return rcp512_nr(_mm512_add_ps(one,exp512(_mm512_sub_ps(_mm512_setzero_ps(),x))));
 }
 static inline __m512 silu512(__m512 x) {
   return _mm512_mul_ps(x,sigmoid512(x));
@@ -529,6 +565,11 @@ static inline void silu_vec(float *restrict x, int n) {
   for(;i<n;i+=16) store_pad16(x,n,i,silu512(load_pad16(x,n,i)));
 #elif defined(__AVX2__)
   int i=0;
+  for(;i+16<=n;i+=16){
+    __m256 v0=_mm256_loadu_ps(x+i), v1=_mm256_loadu_ps(x+i+8);
+    _mm256_storeu_ps(x+i,silu256(v0));
+    _mm256_storeu_ps(x+i+8,silu256(v1));
+  }
   for(;i+8<=n;i+=8) _mm256_storeu_ps(x+i,silu256(_mm256_loadu_ps(x+i)));
   for(;i<n;i++) x[i]=silu_one(x[i]);
 #else
@@ -4905,6 +4946,12 @@ static inline void silu_mul(float *a, const float *b, int n) {
     store_pad16(a,n,i,_mm512_mul_ps(silu512(load_pad16(a,n,i)),load_pad16(b,n,i)));
 #elif defined(__AVX2__)
   int i=0;
+  for(;i+16<=n;i+=16){
+    __m256 a0=_mm256_loadu_ps(a+i),   a1=_mm256_loadu_ps(a+i+8);
+    __m256 b0=_mm256_loadu_ps(b+i),   b1=_mm256_loadu_ps(b+i+8);
+    _mm256_storeu_ps(a+i,  _mm256_mul_ps(silu256(a0),b0));
+    _mm256_storeu_ps(a+i+8,_mm256_mul_ps(silu256(a1),b1));
+  }
   for(;i+8<=n;i+=8)
     _mm256_storeu_ps(a+i,_mm256_mul_ps(silu256(_mm256_loadu_ps(a+i)),_mm256_loadu_ps(b+i)));
   for(;i<n;i++) a[i]=silu_one(a[i])*b[i];
@@ -5414,7 +5461,8 @@ static inline __m512 gdn_load16_f16(const uint16_t *p) {
 static inline void gdn_store16_f16(uint16_t *p, __m512 v) {
   _mm256_storeu_si256((__m256i*)p, _mm512_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT));
 }
-#elif defined(__AVX2__) && defined(__F16C__)
+#endif
+#if defined(__AVX2__) && defined(__F16C__)
 static inline __m256 gdn_load8_f16(const uint16_t *p) {
   return _mm256_cvtph_ps(_mm_loadu_si128((const __m128i*)p));
 }
@@ -5622,22 +5670,205 @@ static inline void gdn_head_f16(uint16_t *Sh, const float *q, const float *k,
   }
 #endif
 }
+/* DAMP mixed-precision GDN recurrent state head kernel (arXiv:2608.27513):
+   keeps top DAMP_KHI=16 key-energy rows in FP16 and stores the remaining
+   DAMP_KLO=112 key rows in Q8_0 (32-elem value groups), cutting Srec RAM
+   by 70.2% (144 -> 42.9 MiB) while preserving near-FP32 recurrent fidelity. */
+static inline void damp_init_head(DampHead *dh, const float *k) {
+  uint8_t is_hi[LSD];
+  memset(is_hi, 0, sizeof is_hi);
+  for(int h=0;h<DAMP_KHI;h++){
+    int best=-1; float best_v=-1.f;
+    for(int i=0;i<LSD;i++){
+      if(is_hi[i]) continue;
+      float av=fabsf(k[i]);
+      if(av>best_v){ best_v=av; best=i; }
+    }
+    if(best<0) best=h;
+    is_hi[best]=1;
+    dh->hi_idx[h]=(uint8_t)best;
+  }
+  int lo=0;
+  for(int i=0;i<LSD;i++)
+    if(!is_hi[i]) dh->lo_idx[lo++]=(uint8_t)i;
+  dh->inited=1;
+}
+static inline float vec_norm2_128(const float *a) {
+  float s=0.f;
+  for(int j=0;j<LSD;j++) s+=a[j]*a[j];
+  return s;
+}
+static inline void gdn_head_damp(DampHead *dh, const float *q, const float *k,
+                                 const float *v, const float *wn, const float *z,
+                                 float g, float beta_h, float scale, float *oh,
+                                 float *drift_out) {
+  if(!dh->inited) damp_init_head(dh, k);
+  float sk_raw[LSD] __attribute__((aligned(64)));
+  memset(sk_raw, 0, sizeof sk_raw);
+  /* Pass A.1: top-16 FP16 rows */
+#if defined(__AVX2__) && defined(__F16C__)
+  for(int h=0;h<DAMP_KHI;h++){
+    int i=dh->hi_idx[h];
+    const uint16_t *row=dh->hi_rows[h];
+    __m256 vki=_mm256_set1_ps(k[i]);
+    for(int j=0;j<LSD;j+=16){
+      __m256 a0=_mm256_load_ps(sk_raw+j), a1=_mm256_load_ps(sk_raw+j+8);
+      a0=_mm256_fmadd_ps(gdn_load8_f16(row+j),vki,a0);
+      a1=_mm256_fmadd_ps(gdn_load8_f16(row+j+8),vki,a1);
+      _mm256_store_ps(sk_raw+j,a0);
+      _mm256_store_ps(sk_raw+j+8,a1);
+    }
+  }
+  /* Pass A.2: remaining 112 Q8_0 rows */
+  for(int l=0;l<DAMP_KLO;l++){
+    if(l+2<DAMP_KLO) __builtin_prefetch(&dh->lo_rows[l+2][0],0,3);
+    int i=dh->lo_idx[l];
+    float ki=k[i];
+    const block_q8_0 *blks=dh->lo_rows[l];
+    for(int b=0;b<LSD/QK4;b++){
+      float sc=f16_fast(blks[b].d)*ki;
+      if(sc==0.f) continue;
+      __m256 vsc=_mm256_set1_ps(sc);
+      const int8_t *qs=blks[b].qs;
+      float *dst=sk_raw+b*QK4;
+      for(int j=0;j<QK4;j+=8){
+        __m256 qf=_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64((const __m128i*)(qs+j))));
+        _mm256_store_ps(dst+j,_mm256_fmadd_ps(qf,vsc,_mm256_load_ps(dst+j)));
+      }
+    }
+  }
+  float delta[LSD] __attribute__((aligned(64)));
+  __m256 vg=_mm256_set1_ps(g), vb=_mm256_set1_ps(beta_h);
+  for(int j=0;j<LSD;j+=8)
+    _mm256_store_ps(delta+j,_mm256_mul_ps(vb,_mm256_fnmadd_ps(vg,_mm256_load_ps(sk_raw+j),_mm256_loadu_ps(v+j))));
+  if(drift_out) *drift_out=vec_norm2_128(delta);
+  float obuf[LSD] __attribute__((aligned(64)));
+  if(oh) memset(obuf, 0, sizeof obuf);
+  /* Pass B.1: update top-16 FP16 rows */
+  for(int h=0;h<DAMP_KHI;h++){
+    int i=dh->hi_idx[h];
+    uint16_t *row=dh->hi_rows[h];
+    __m256 vki=_mm256_set1_ps(k[i]);
+    if(oh){
+      __m256 vqi=_mm256_set1_ps(q[i]);
+      for(int j=0;j<LSD;j+=8){
+        __m256 sn=_mm256_fmadd_ps(vg,gdn_load8_f16(row+j),_mm256_mul_ps(vki,_mm256_load_ps(delta+j)));
+        gdn_store8_f16(row+j,sn);
+        _mm256_store_ps(obuf+j,_mm256_fmadd_ps(vqi,sn,_mm256_load_ps(obuf+j)));
+      }
+    } else {
+      for(int j=0;j<LSD;j+=8){
+        __m256 sn=_mm256_fmadd_ps(vg,gdn_load8_f16(row+j),_mm256_mul_ps(vki,_mm256_load_ps(delta+j)));
+        gdn_store8_f16(row+j,sn);
+      }
+    }
+  }
+  /* Pass B.2: update remaining 112 Q8_0 rows */
+  float tmp_row[LSD] __attribute__((aligned(64)));
+  for(int l=0;l<DAMP_KLO;l++){
+    if(l+2<DAMP_KLO) __builtin_prefetch(&dh->lo_rows[l+2][0],1,3);
+    int i=dh->lo_idx[l];
+    __m256 vki=_mm256_set1_ps(k[i]);
+    block_q8_0 *blks=dh->lo_rows[l];
+    q8_to_f32_vec(tmp_row, blks, LSD);
+    if(oh){
+      __m256 vqi=_mm256_set1_ps(q[i]);
+      for(int j=0;j<LSD;j+=8){
+        __m256 sn=_mm256_fmadd_ps(vg,_mm256_load_ps(tmp_row+j),_mm256_mul_ps(vki,_mm256_load_ps(delta+j)));
+        _mm256_store_ps(tmp_row+j,sn);
+        _mm256_store_ps(obuf+j,_mm256_fmadd_ps(vqi,sn,_mm256_load_ps(obuf+j)));
+      }
+    } else {
+      for(int j=0;j<LSD;j+=8){
+        __m256 sn=_mm256_fmadd_ps(vg,_mm256_load_ps(tmp_row+j),_mm256_mul_ps(vki,_mm256_load_ps(delta+j)));
+        _mm256_store_ps(tmp_row+j,sn);
+      }
+    }
+    f32_to_q8_vec(blks, tmp_row, LSD);
+  }
+  if(oh){
+    __m256 vsc=_mm256_set1_ps(scale);
+    __m256d vss0=_mm256_setzero_pd(), vss1=_mm256_setzero_pd();
+    for(int j=0;j<LSD;j+=8){
+      __m256 oj=_mm256_mul_ps(_mm256_load_ps(obuf+j),vsc);
+      _mm256_store_ps(obuf+j,oj);
+      __m256d r0=_mm256_cvtps_pd(_mm256_castps256_ps128(oj));
+      __m256d r1=_mm256_cvtps_pd(_mm256_extractf128_ps(oj,1));
+      vss0=_mm256_fmadd_pd(r0,r0,vss0);
+      vss1=_mm256_fmadd_pd(r1,r1,vss1);
+    }
+    double ss=hsum256d(_mm256_add_pd(vss0,vss1));
+    __m256 vrn=_mm256_set1_ps((float)(1.0/sqrt(ss/(double)LSD+(double)RMS_EPS)));
+    for(int j=0;j<LSD;j+=8){
+      __m256 gz=silu256(_mm256_loadu_ps(z+j));
+      __m256 vw=_mm256_loadu_ps(wn+j);
+      __m256 oj=_mm256_load_ps(obuf+j);
+      _mm256_storeu_ps(oh+j,_mm256_mul_ps(_mm256_mul_ps(_mm256_mul_ps(vw,oj),vrn),gz));
+    }
+  }
+#else
+  for(int h=0;h<DAMP_KHI;h++){
+    int i=dh->hi_idx[h]; float ki=k[i];
+    for(int j=0;j<LSD;j++) sk_raw[j]+=f16_fast(dh->hi_rows[h][j])*ki;
+  }
+  float tmp_row[LSD];
+  for(int l=0;l<DAMP_KLO;l++){
+    int i=dh->lo_idx[l]; float ki=k[i];
+    q8_to_f32_vec(tmp_row, dh->lo_rows[l], LSD);
+    for(int j=0;j<LSD;j++) sk_raw[j]+=tmp_row[j]*ki;
+  }
+  float delta[LSD];
+  for(int j=0;j<LSD;j++) delta[j]=beta_h*(v[j]-g*sk_raw[j]);
+  if(drift_out) *drift_out=vec_norm2_128(delta);
+  float obuf[LSD];
+  if(oh) memset(obuf, 0, sizeof obuf);
+  for(int h=0;h<DAMP_KHI;h++){
+    int i=dh->hi_idx[h]; float ki=k[i], qi=oh?q[i]:0.f;
+    for(int j=0;j<LSD;j++){
+      float sn=g*f16_fast(dh->hi_rows[h][j])+ki*delta[j];
+      dh->hi_rows[h][j]=f32_to_f16(sn);
+      if(oh) obuf[j]+=qi*sn;
+    }
+  }
+  for(int l=0;l<DAMP_KLO;l++){
+    int i=dh->lo_idx[l]; float ki=k[i], qi=oh?q[i]:0.f;
+    q8_to_f32_vec(tmp_row, dh->lo_rows[l], LSD);
+    for(int j=0;j<LSD;j++){
+      float sn=g*tmp_row[j]+ki*delta[j];
+      tmp_row[j]=sn;
+      if(oh) obuf[j]+=qi*sn;
+    }
+    f32_to_q8_vec(dh->lo_rows[l], tmp_row, LSD);
+  }
+  if(oh){
+    double ss=0.0;
+    for(int j=0;j<LSD;j++){ obuf[j]*=scale; ss+=(double)obuf[j]*(double)obuf[j]; }
+    float rn=(float)(1.0/sqrt(ss/(double)LSD+(double)RMS_EPS));
+    for(int j=0;j<LSD;j++) oh[j]=wn[j]*obuf[j]*rn*silu_one(z[j]);
+  }
+#endif
+}
 /* S[h][i][j] : head h, dim i (k), dim j (v); matches llama AR [Sv,Sv,H] with row=k.
    2-pass row-major fused update: Pass A reads Sh once to form sk_raw & delta;
    Pass B updates Sh in place and accumulates o[j] + gated RMSNorm inline.
    When out==NULL, skips q/o/RMSNorm for zero-GEMV speculative rollback. */
 static void CWEN_HOT
-gdn_step_state(int layer, float *srec, uint16_t *srec16,
+gdn_step_state(int layer, float *srec, uint16_t *srec16, DampHead *srecdamp,
                float *qkv_mixed, float *z_row,
                float *decay, float *beta, float *out) {
-  size_t loff = (size_t)lin_idx(layer)*LVH*LSD*LSD;
-  float *S = g_srec_f16 ? NULL : (srec + loff);
-  uint16_t *S16 = g_srec_f16 ? (srec16 + loff) : NULL;
+  int li = lin_idx(layer);
+  size_t loff = (size_t)li*LVH*LSD*LSD;
+  float *S = (g_srec_mode==SREC_F32) ? (srec + loff) : NULL;
+  uint16_t *S16 = (g_srec_mode==SREC_F16) ? (srec16 + loff) : NULL;
+  DampHead *SD = (g_srec_mode==SREC_DAMP) ? (srecdamp + (size_t)li*LVH) : NULL;
   const float scale = 1.f/sqrtf((float)LSD);
   const float *wn = (const float*)W[layer].ssm_norm.data;
   float *q0=qkv_mixed, *k0=qkv_mixed+LKH*LSD, *v0=qkv_mixed+2*LKH*LSD;
   if(out) l2norm_rows(q0, LKH, LSD);
   l2norm_rows(k0, LKH, LSD);
+  int track_drift = (g_kv_budget > 0 && out != NULL && DeltaS_score != NULL);
+  float dnorm[LVH];
+  if(track_drift) memset(dnorm, 0, sizeof dnorm);
 #if CWEN_IDEA_GDN_OMP
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
@@ -5648,10 +5879,18 @@ gdn_step_state(int layer, float *srec, uint16_t *srec16,
     const float *q=q0+hk*LSD, *k=k0+hk*LSD, *v=v0+hv*LSD;
     float g = expf(decay[hv]);
     float beta_h = beta[hv];
+    if(SD){
+      const float *z = out ? (z_row + (size_t)hv*LSD) : NULL;
+      float *oh = out ? (out + (size_t)hv*LSD) : NULL;
+      gdn_head_damp(SD + hv, q, k, v, wn, z, g, beta_h, scale, oh,
+                    track_drift ? &dnorm[hv] : NULL);
+      continue;
+    }
     if(S16){
       const float *z = out ? (z_row + (size_t)hv*LSD) : NULL;
       float *oh = out ? (out + (size_t)hv*LSD) : NULL;
       gdn_head_f16(S16 + (size_t)hv*LSD*LSD, q, k, v, wn, z, g, beta_h, scale, oh);
+      if(track_drift) dnorm[hv]=vec_norm2_128(v)*beta_h*beta_h;
       continue;
     }
     float *Sh = S + (size_t)hv*LSD*LSD;
@@ -5683,6 +5922,11 @@ gdn_step_state(int layer, float *srec, uint16_t *srec16,
     __m512 d5=_mm512_mul_ps(vb,_mm512_fnmadd_ps(vg,s5,_mm512_loadu_ps(v+ 80)));
     __m512 d6=_mm512_mul_ps(vb,_mm512_fnmadd_ps(vg,s6,_mm512_loadu_ps(v+ 96)));
     __m512 d7=_mm512_mul_ps(vb,_mm512_fnmadd_ps(vg,s7,_mm512_loadu_ps(v+112)));
+    if(track_drift){
+      __m512 dn=_mm512_fmadd_ps(d0,d0,_mm512_fmadd_ps(d1,d1,_mm512_fmadd_ps(d2,d2,_mm512_fmadd_ps(d3,d3,
+                _mm512_fmadd_ps(d4,d4,_mm512_fmadd_ps(d5,d5,_mm512_fmadd_ps(d6,d6,_mm512_mul_ps(d7,d7))))))));
+      dnorm[hv]=_mm512_reduce_add_ps(dn);
+    }
     /* Pass B: update Sh row-major + accumulate o in regs if out!=NULL. */
     if(out){
       __m512 o0=_mm512_setzero_ps(), o1=_mm512_setzero_ps(),
@@ -5771,6 +6015,7 @@ gdn_step_state(int layer, float *srec, uint16_t *srec16,
     __m256 vg=_mm256_set1_ps(g), vb=_mm256_set1_ps(beta_h);
     for(int j=0;j<LSD;j+=8)
       _mm256_store_ps(delta+j,_mm256_mul_ps(vb,_mm256_fnmadd_ps(vg,_mm256_load_ps(sk_raw+j),_mm256_loadu_ps(v+j))));
+    if(track_drift) dnorm[hv]=vec_norm2_128(delta);
     /* Pass B: row-major 2-row fused Sh update + o accumulation + gated RMSNorm. */
     if(out){
       float obuf[LSD] __attribute__((aligned(64)));
@@ -5839,6 +6084,7 @@ gdn_step_state(int layer, float *srec, uint16_t *srec16,
     }
     float delta[LSD];
     for(int j=0;j<LSD;j++) delta[j]=beta_h*(v[j]-g*sk_raw[j]);
+    if(track_drift) dnorm[hv]=vec_norm2_128(delta);
     if(out){
       float obuf[LSD]; memset(obuf,0,sizeof obuf);
       for(int i=0;i<LSD;i++){
@@ -5861,11 +6107,16 @@ gdn_step_state(int layer, float *srec, uint16_t *srec16,
     }
 #endif
   }
+  if(track_drift && kv_n<=g_kv_budget){
+    float sum=0.f;
+    for(int hv=0;hv<LVH;hv++) sum+=dnorm[hv];
+    DeltaS_score[kv_n]+=sum;
+  }
   /* ssm_out gemv is outside: must not call gemv from inside omp single */
 }
 static inline void gdn_step(int layer, float *qkv_mixed, float *z_row,
                             float *decay, float *beta, float *out) {
-  gdn_step_state(layer, Srec, Srec16, qkv_mixed, z_row, decay, beta, out);
+  gdn_step_state(layer, Srec, Srec16, SrecDamp, qkv_mixed, z_row, decay, beta, out);
 }
 
 #if defined(__AVX2__)
@@ -5884,18 +6135,25 @@ static inline void conv_load_w8(const float *kw, __m256 *vw0, __m256 *vw1, __m25
 }
 #endif
 
-/* depthwise conv update: mixed QKV row in qkv_mixed, SoA Cstate [3][QKV_DIM],
-   kernel [QKV_DIM][CONV_K] F32. Fuses silu256/silu512 in the same pass. */
-static void conv1d_update_state(int layer, float *cstate, float *qkv_mixed) {
-  float *cs = cstate + (size_t)lin_idx(layer)*(CONV_K-1)*QKV_DIM;
-  float *s0 = cs, *s1 = cs + QKV_DIM, *s2 = cs + 2*QKV_DIM;
+/* depthwise conv update: mixed QKV row in qkv_mixed, circular SoA Cstate [3][QKV_DIM],
+   kernel [QKV_DIM][CONV_K] F32. Overwrites only oldest slot s0 and advances ring head
+   cpos_arr[li], eliminating 2/3 of Cstate stores (40 vs 120 KiB/layer). Fuses SiLU. */
+static void conv1d_update_state(int layer, float *cstate, uint8_t *cpos_arr, float *qkv_mixed) {
+  int li = lin_idx(layer);
+  float *cs = cstate + (size_t)li*(CONV_K-1)*QKV_DIM;
+  int p0 = cpos_arr[li];
+  int p1 = (p0 == 2) ? 0 : (p0 + 1);
+  int p2 = (p1 == 2) ? 0 : (p1 + 1);
+  float *s0 = cs + (size_t)p0*QKV_DIM;
+  const float *s1 = cs + (size_t)p1*QKV_DIM;
+  const float *s2 = cs + (size_t)p2*QKV_DIM;
   const float *kw = (const float*)W[layer].ssm_conv.data;
 #if CWEN_IDEA_CONV_OMP
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
 #endif
-  /* in-place is safe: channel c reads only s0[c], s1[c], s2[c] and qkv_mixed[c] */
+  /* in-place is safe: channel c reads s0[c], s1[c], s2[c], qkv_mixed[c] and writes only s0[c] */
 #if defined(CWEN_AVX512)
   for(int c=0;c<QKV_DIM;c+=16) {
     __m256 l0,l1,l2,l3, h0,h1,h2,h3;
@@ -5908,7 +6166,7 @@ static void conv1d_update_state(int layer, float *cstate, float *qkv_mixed) {
     __m512 vs0=_mm512_load_ps(s0+c), vs1=_mm512_load_ps(s1+c), vs2=_mm512_load_ps(s2+c);
     __m512 vcur=_mm512_loadu_ps(qkv_mixed+c);
     __m512 y=_mm512_fmadd_ps(vcur,vw3,_mm512_fmadd_ps(vs2,vw2,_mm512_fmadd_ps(vs1,vw1,_mm512_mul_ps(vs0,vw0))));
-    _mm512_store_ps(s0+c,vs1); _mm512_store_ps(s1+c,vs2); _mm512_store_ps(s2+c,vcur);
+    _mm512_store_ps(s0+c,vcur);
     _mm512_storeu_ps(qkv_mixed+c,silu512(y));
   }
 #elif defined(__AVX2__)
@@ -5918,7 +6176,7 @@ static void conv1d_update_state(int layer, float *cstate, float *qkv_mixed) {
     __m256 vs0=_mm256_load_ps(s0+c), vs1=_mm256_load_ps(s1+c), vs2=_mm256_load_ps(s2+c);
     __m256 vcur=_mm256_loadu_ps(qkv_mixed+c);
     __m256 y=_mm256_fmadd_ps(vcur,vw3,_mm256_fmadd_ps(vs2,vw2,_mm256_fmadd_ps(vs1,vw1,_mm256_mul_ps(vs0,vw0))));
-    _mm256_store_ps(s0+c,vs1); _mm256_store_ps(s1+c,vs2); _mm256_store_ps(s2+c,vcur);
+    _mm256_store_ps(s0+c,vcur);
     _mm256_storeu_ps(qkv_mixed+c,silu256(y));
   }
 #else
@@ -5926,12 +6184,13 @@ static void conv1d_update_state(int layer, float *cstate, float *qkv_mixed) {
     const float *w=kw+c*CONV_K;
     float cur=qkv_mixed[c];
     qkv_mixed[c]=silu_one(s0[c]*w[0]+s1[c]*w[1]+s2[c]*w[2]+cur*w[3]);
-    s0[c]=s1[c]; s1[c]=s2[c]; s2[c]=cur;
+    s0[c]=cur;
   }
 #endif
+  cpos_arr[li] = (uint8_t)p1;
 }
 static inline void conv1d_update(int layer, float *qkv_mixed) {
-  conv1d_update_state(layer, Cstate, qkv_mixed);
+  conv1d_update_state(layer, Cstate, Cpos, qkv_mixed);
 }
 
 /* ---- layers ----
@@ -6573,6 +6832,74 @@ static inline void kv_store_slot_arr(void *Kc[L_FULL][KV_MAX_CHUNKS],
 static inline void kv_store_slot(int layer, int pos, const float *k, const float *v) {
   kv_store_slot_arr(Kchunk, Vchunk, Ksink, Vsink, layer, pos, k, v);
 }
+/* Copy one raw KV slot (src -> dst, both >= KV_SINK_TOKS) across all full-attn layers. */
+static inline void kv_copy_slot(int fi, int dst, int src, size_t kb, size_t vb) {
+  if(dst==src) return;
+  int cd=dst/KV_CHUNK, od=dst-cd*KV_CHUNK;
+  int cs=src/KV_CHUNK, os=src-cs*KV_CHUNK;
+  memcpy((char*)Kchunk[fi][cd]+(size_t)od*kb, (const char*)Kchunk[fi][cs]+(size_t)os*kb, kb);
+  memcpy((char*)Vchunk[fi][cd]+(size_t)od*vb, (const char*)Vchunk[fi][cs]+(size_t)os*vb, vb);
+}
+/* DeltaS (Kwon et al. 2026): evict lowest GDN-state-drift middle KV slots while
+   protecting KV_SINK_TOKS=4 attention sinks and a recent sliding window, using
+   4 temporal buckets so long-range facts are retained across the entire history. */
+static void kv_evict_deltas(void) {
+  if(kv_n < g_kv_budget) return;
+  int n_sink = KV_SINK_TOKS;
+  int evict_cnt = g_kv_budget / 8;
+  if(evict_cnt < 1) evict_cnt = 1;
+  int keep_total = g_kv_budget - evict_cnt;
+  int n_recent = (keep_total - n_sink) / 2;
+  if(n_recent > 128) n_recent = 128;
+  if(n_recent < 4) n_recent = 4;
+  if(n_sink + n_recent >= keep_total) n_recent = keep_total - n_sink;
+  int mid_lo = n_sink;
+  int mid_hi = kv_n - n_recent;
+  int mid_n = mid_hi - mid_lo;
+  int mid_keep = keep_total - n_sink - n_recent;
+  if(mid_n <= 0 || mid_keep < 0) return;
+
+  uint8_t *keep = calloc((size_t)kv_n, 1);
+  if(!keep){ fprintf(stderr,"oom (deltas keep)\n"); exit(1); }
+  for(int i=0;i<n_sink;i++) keep[i]=1;
+  for(int i=mid_hi;i<kv_n;i++) keep[i]=1;
+
+  /* Partition [mid_lo, mid_hi) into 4 temporal buckets and keep top-drift slots per bucket. */
+  const int NB = 4;
+  int kept_mid = 0;
+  for(int b=0;b<NB;b++){
+    int blo = mid_lo + (b * mid_n) / NB;
+    int bhi = mid_lo + ((b + 1) * mid_n) / NB;
+    int bn = bhi - blo;
+    if(bn <= 0) continue;
+    int bkeep = (b + 1 < NB) ? ((mid_keep * bn) / mid_n) : (mid_keep - kept_mid);
+    if(bkeep > bn) bkeep = bn;
+    for(int k=0;k<bkeep;k++){
+      int best = -1; float best_s = -1.f;
+      for(int i=blo;i<bhi;i++){
+        if(keep[i]) continue;
+        if(DeltaS_score[i] > best_s){ best_s = DeltaS_score[i]; best = i; }
+      }
+      if(best >= 0){ keep[best] = 1; kept_mid++; }
+    }
+  }
+
+  /* Compact surviving slots in chronological order across all L_FULL=16 layers. */
+  size_t kb = kv_k_slot_bytes();
+  int dst = n_sink;
+  for(int src=n_sink; src<kv_n; src++){
+    if(!keep[src]) continue;
+    if(dst != src){
+      for(int fi=0;fi<L_FULL;fi++) kv_copy_slot(fi, dst, src, kb, kv_v_slot_bytes(fi));
+      DeltaS_score[dst] = DeltaS_score[src];
+    }
+    dst++;
+  }
+  g_deltas_evictions++;
+  g_deltas_evicted_toks += (long long)(kv_n - dst);
+  kv_n = dst;
+  free(keep);
+}
 static inline void fmadd_vec_f32(float *restrict o, const float *restrict v, float a, int n) {
   int i=0;
 #if defined(CWEN_AVX512)
@@ -7003,8 +7330,9 @@ static void layer_full(int layer) {
   for(int h=0;h<NKV;h++) rmsnorm(kh+h*HD, kh+h*HD, kn, HD);
   rope_apply(qh, NH, pos_n);
   rope_apply(kh, NKV, pos_n);
-  kv_store_slot(layer, pos_n, kh, vh);
-  attention_heads(layer, pos_n, qh, gateq, yatt_g);
+  int kv_slot = g_kv_budget ? kv_n : pos_n;
+  kv_store_slot(layer, kv_slot, kh, vh);
+  attention_heads(layer, kv_slot, qh, gateq, yatt_g);
   gemv_add(&W[layer].wo, yatt_g, x);
   if(g_streaming){
     stream_evict(&W[layer].wo);
@@ -7202,6 +7530,7 @@ static void forward_ex(int token, int need_logits) {
   /* rope tables and KV slots index by pos_n; both decode drivers stop before
      MAX_SEQ, but the bound belongs to this function, not its callers */
   assert(pos_n>=0 && pos_n<g_ctx);
+  if(g_kv_budget && DeltaS_score && kv_n<=g_kv_budget) DeltaS_score[kv_n]=0.f;
   const char *ddir=dump_dir();
   int lim=dump_layers_lim();
   embed_token_to(token,x);
@@ -7239,9 +7568,11 @@ static void forward_ex(int token, int need_logits) {
          the dump is gated by CWEN_DUMP_LOGITS. */
       gemv_lm_head(xb, logits);
       if(dump_logits_flag()) dump_logits(ddir);
+      if(g_kv_budget){ kv_n++; if(kv_n>=g_kv_budget) kv_evict_deltas(); }
       return;
     }
   }
+  if(g_kv_budget){ kv_n++; if(kv_n>=g_kv_budget) kv_evict_deltas(); }
   if(!need_logits) return;
   rmsnorm(xb, x, (const float*)output_norm.data, H);
   gemv_lm_head(xb, logits);
@@ -7443,28 +7774,34 @@ static void snap_copy(void *dst,const void *src,size_t bytes){
   }
 }
 static void ensure_spec_snap(void){
-  if(SnapS || SnapS16) return;
-  if(g_srec_f16) SnapS16=aligned_alloc(64,srec_bytes());
-  else           SnapS  =aligned_alloc(64,srec_bytes());
+  if(SnapS || SnapS16 || SnapSDamp) return;
+  size_t sr_nb = srec_bytes();
+  if(g_srec_mode==SREC_DAMP)      SnapSDamp=aligned_alloc(64,(sr_nb+63u)&~(size_t)63u);
+  else if(g_srec_mode==SREC_F16)  SnapS16  =aligned_alloc(64,(sr_nb+63u)&~(size_t)63u);
+  else                            SnapS    =aligned_alloc(64,(sr_nb+63u)&~(size_t)63u);
   SnapC=aligned_alloc(64,(size_t)L_LIN*QKV_DIM*(CONV_K-1)*sizeof(float));
   Rpl_bmax=Scfg_max_draft;
   Rpl_qkv=aligned_alloc(64,(size_t)L_LIN*(size_t)Rpl_bmax*QKV_DIM*sizeof(float));
   Rpl_ab =aligned_alloc(64,(size_t)L_LIN*(size_t)Rpl_bmax*LVH*sizeof(float));
   Rpl_bb =aligned_alloc(64,(size_t)L_LIN*(size_t)Rpl_bmax*LVH*sizeof(float));
-  if(!(g_srec_f16?(void*)SnapS16:(void*)SnapS)||!SnapC||!Rpl_qkv||!Rpl_ab||!Rpl_bb){
+  if(!(SnapS||SnapS16||SnapSDamp)||!SnapC||!Rpl_qkv||!Rpl_ab||!Rpl_bb){
     fprintf(stderr,"oom (spec snap)\n");exit(1);
   }
 }
+static inline void *snap_srec_ptr(void){
+  if(g_srec_mode==SREC_DAMP) return SnapSDamp;
+  return (g_srec_mode==SREC_F16) ? (void*)SnapS16 : (void*)SnapS;
+}
 static void snap_save(void){
   ensure_spec_snap();
-  if(g_srec_f16) snap_copy(SnapS16,Srec16,srec_bytes());
-  else           snap_copy(SnapS,Srec,srec_bytes());
+  snap_copy(snap_srec_ptr(),srec_active_ptr(),srec_bytes());
   snap_copy(SnapC,Cstate,(size_t)L_LIN*QKV_DIM*(CONV_K-1)*sizeof(float));
+  memcpy(SnapCpos,Cpos,sizeof Cpos);
 }
 static void snap_load(void){
-  if(g_srec_f16) snap_copy(Srec16,SnapS16,srec_bytes());
-  else           snap_copy(Srec,SnapS,srec_bytes());
+  snap_copy(srec_active_ptr(),snap_srec_ptr(),srec_bytes());
   snap_copy(Cstate,SnapC,(size_t)L_LIN*QKV_DIM*(CONV_K-1)*sizeof(float));
+  memcpy(Cpos,SnapCpos,sizeof Cpos);
 }
 /* Replay saved pre-conv1d linear inputs for b=0..nsteps-1 after snap_load()
    to restore Srec/Cstate with zero GEMVs on a short speculative walk. */
@@ -8701,24 +9038,32 @@ static void alloc_state(void) {
   /* 64B align: GDN S is 128x128; compacted to L_LIN=48 linear layers */
   size_t sr_nb=srec_bytes();
   size_t cs_nb=(size_t)L_LIN*QKV_DIM*(CONV_K-1)*sizeof(float);
-  if(g_srec_f16){
+  if(g_srec_mode==SREC_DAMP){
+    SrecDamp=aligned_alloc(64,ALIGN64(sr_nb));
+    Srec=NULL; Srec16=NULL;
+  } else if(g_srec_mode==SREC_F16){
     Srec16=aligned_alloc(64,ALIGN64(sr_nb));
-    Srec=NULL;
+    Srec=NULL; SrecDamp=NULL;
   } else {
     Srec=aligned_alloc(64,ALIGN64(sr_nb));
-    Srec16=NULL;
+    Srec16=NULL; SrecDamp=NULL;
   }
   Cstate=aligned_alloc(64,ALIGN64(cs_nb));
   Rope_cos=aligned_alloc(64,ALIGN64((size_t)g_ctx*(NROT/2)*sizeof(float)));
   Rope_sin=aligned_alloc(64,ALIGN64((size_t)g_ctx*(NROT/2)*sizeof(float)));
   Rope_done=calloc((size_t)g_ctx,1);
-  if(!logits||!(g_srec_f16?(void*)Srec16:(void*)Srec)||!Cstate||!Rope_cos||!Rope_sin||!Rope_done){
+  if(!logits||!srec_active_ptr()||!Cstate||!Rope_cos||!Rope_sin||!Rope_done){
     fprintf(stderr,"oom\n");exit(1);
   }
-  thp_hint(g_srec_f16?(void*)Srec16:(void*)Srec,ALIGN64(sr_nb));
+  thp_hint(srec_active_ptr(),ALIGN64(sr_nb));
   thp_hint(Cstate,ALIGN64(cs_nb));
-  memset(g_srec_f16?(void*)Srec16:(void*)Srec,0,sr_nb);
+  memset(srec_active_ptr(),0,sr_nb);
   memset(Cstate,0,cs_nb);
+  memset(Cpos,0,sizeof Cpos);
+  if(g_kv_budget>0){
+    DeltaS_score=calloc((size_t)(g_kv_budget+1),sizeof(float));
+    if(!DeltaS_score){fprintf(stderr,"oom (deltas)\n");exit(1);}
+  }
   /* Target KV cache (Kchunk/Vchunk) is allocated lazily in KV_CHUNK slabs on first write.
      When CWEN_KV_Q8=1 or CWEN_KV_PQ4=1, keep the first KV_SINK_TOKS=4 positions in FP16 so
      attention-sink outliers never degrade under quantization. */
@@ -8774,13 +9119,15 @@ static void alloc_state(void) {
     Bseq=calloc((size_t)g_batch,sizeof(BatchSeq));
     if(!Blogits||!Bseq){fprintf(stderr,"oom (batch)\n");exit(1);}
     for(int s=1;s<g_batch;s++){
-      if(g_srec_f16) Bseq[s].Srec16=aligned_alloc(64,ALIGN64(sr_nb));
-      else           Bseq[s].Srec  =aligned_alloc(64,ALIGN64(sr_nb));
+      void *bsr=NULL;
+      if(g_srec_mode==SREC_DAMP)     { Bseq[s].SrecDamp=aligned_alloc(64,ALIGN64(sr_nb)); bsr=Bseq[s].SrecDamp; }
+      else if(g_srec_mode==SREC_F16) { Bseq[s].Srec16  =aligned_alloc(64,ALIGN64(sr_nb)); bsr=Bseq[s].Srec16; }
+      else                           { Bseq[s].Srec    =aligned_alloc(64,ALIGN64(sr_nb)); bsr=Bseq[s].Srec; }
       Bseq[s].Cstate=aligned_alloc(64,ALIGN64(cs_nb));
-      if(!(g_srec_f16?(void*)Bseq[s].Srec16:(void*)Bseq[s].Srec)||!Bseq[s].Cstate){
+      if(!bsr||!Bseq[s].Cstate){
         fprintf(stderr,"oom (batch state)\n");exit(1);
       }
-      thp_hint(g_srec_f16?(void*)Bseq[s].Srec16:(void*)Bseq[s].Srec,ALIGN64(sr_nb));
+      thp_hint(bsr,ALIGN64(sr_nb));
       thp_hint(Bseq[s].Cstate,ALIGN64(cs_nb));
       if(kv_uses_sink()){
         Bseq[s].Ksink=aligned_alloc(64,ALIGN64(kv_sink_bytes()));
@@ -8838,9 +9185,12 @@ static void alloc_state(void) {
    cursor. K/V need no scrub: every slot read at t<=pos_n was written this
    sequence (layer_full stores kv at pos before attending). */
 static void reset_state(void) {
-  memset(g_srec_f16 ? (void*)Srec16 : (void*)Srec, 0, srec_bytes());
+  memset(srec_active_ptr(), 0, srec_bytes());
   memset(Cstate, 0, (size_t)L_LIN * QKV_DIM * (CONV_K - 1) * sizeof(float));
+  memset(Cpos, 0, sizeof Cpos);
   pos_n = 0;
+  kv_n = 0;
+  if(DeltaS_score && g_kv_budget>0) memset(DeltaS_score, 0, (size_t)(g_kv_budget+1)*sizeof(float));
   mtp_hpos = -1;   /* nextn stream restarts with the new prompt */
 }
 
@@ -8858,7 +9208,7 @@ static void free_state(void) {
           free(Bseq[s].Vchunk[fi][ci]); Bseq[s].Vchunk[fi][ci]=NULL;
         }
       if(s>0){
-        free(Bseq[s].Srec); free(Bseq[s].Srec16);
+        free(Bseq[s].Srec); free(Bseq[s].Srec16); free(Bseq[s].SrecDamp);
         free(Bseq[s].Cstate);
         free(Bseq[s].Ksink); free(Bseq[s].Vsink);
       }
@@ -8866,8 +9216,9 @@ static void free_state(void) {
     free(Bseq); Bseq=NULL;
   }
   free(Ksink); Ksink=NULL; free(Vsink); Vsink=NULL;
+  free(DeltaS_score); DeltaS_score=NULL;
   free(logits); logits=NULL;
-  free(Srec); Srec=NULL; free(Srec16); Srec16=NULL;
+  free(Srec); Srec=NULL; free(Srec16); Srec16=NULL; free(SrecDamp); SrecDamp=NULL;
   free(Cstate); Cstate=NULL;
   free(Rope_cos); Rope_cos=NULL;
   free(Rope_sin); Rope_sin=NULL;
@@ -8876,7 +9227,7 @@ static void free_state(void) {
   free(BXres); BXres=NULL; free(Bxbn); Bxbn=NULL; free(Bxb2); Bxb2=NULL;
   free(B_arena); B_arena=NULL;
   free(Blogits); Blogits=NULL;
-  free(SnapS); SnapS=NULL; free(SnapS16); SnapS16=NULL; free(SnapC); SnapC=NULL;
+  free(SnapS); SnapS=NULL; free(SnapS16); SnapS16=NULL; free(SnapSDamp); SnapSDamp=NULL; free(SnapC); SnapC=NULL;
   free(Rpl_qkv); Rpl_qkv=NULL; free(Rpl_ab); Rpl_ab=NULL; free(Rpl_bb); Rpl_bb=NULL;
   free(NGM.keys); NGM.keys=NULL; free(NGM.tok); NGM.tok=NULL;
   free(NGM.cnt); NGM.cnt=NULL; free(NGM.used); NGM.used=NULL;
@@ -8957,13 +9308,16 @@ static void residency_init(void){
   /* Lock hot decode state first before cold weight mmaps. */
   size_t cs_nb=(size_t)L_LIN*QKV_DIM*(CONV_K-1)*sizeof(float);
   size_t hot_locked=0;
-  hot_locked+=mlock_region(g_srec_f16?(const void*)Srec16:(const void*)Srec,srec_bytes());
+  hot_locked+=mlock_region(srec_active_ptr(),srec_bytes());
   hot_locked+=mlock_region(Cstate,cs_nb);
   hot_locked+=mlock_region(Q8act,sizeof Q8act);
   hot_locked+=mlock_region(Q8k_act,sizeof Q8k_act);
   if(Bseq){
     for(int s=1;s<g_batch;s++){
-      hot_locked+=mlock_region(g_srec_f16?(const void*)Bseq[s].Srec16:(const void*)Bseq[s].Srec,srec_bytes());
+      const void *bsr=(g_srec_mode==SREC_DAMP)?(const void*)Bseq[s].SrecDamp
+                     :(g_srec_mode==SREC_F16) ?(const void*)Bseq[s].Srec16
+                                              :(const void*)Bseq[s].Srec;
+      hot_locked+=mlock_region(bsr,srec_bytes());
       hot_locked+=mlock_region(Bseq[s].Cstate,cs_nb);
     }
   }
@@ -9032,7 +9386,7 @@ static int discover_phys_cores_places(char *buf, size_t bufsz) {
 /* CWEN_CTX runtime cap + CWEN_ROPE_YARN + CWEN_KV_F32/CWEN_KV_Q8/CWEN_KV_PQ4 + CWEN_SREC_F16 + CWEN_STREAM + CWEN_BATCH;
    fail fast here so allocation sizes and every sequence bound agree from the start. */
 static void rope_env_init(void) {
-  int v, kv_f32=0, kv_q8=0, kv_pq4=0;
+  int v, kv_f32=0, kv_q8=0, kv_pq4=0, srec_f16=0, srec_damp=0;
   if(env_int("CWEN_CTX",&v)){
     if(v<64||v>MAX_SEQ){
       fprintf(stderr,"cwen: CWEN_CTX must be in [64,%d]\n",MAX_SEQ);exit(1);}
@@ -9045,7 +9399,18 @@ static void rope_env_init(void) {
     fprintf(stderr,"cwen: CWEN_KV_F32, CWEN_KV_Q8, and CWEN_KV_PQ4 are mutually exclusive\n");exit(1);
   }
   g_kv_mode=kv_f32?KV_F32:(kv_q8?KV_Q8:(kv_pq4?KV_PQ4:KV_F16));
-  env_bool("CWEN_SREC_F16",&g_srec_f16);
+  env_bool("CWEN_SREC_F16",&srec_f16);
+  env_bool("CWEN_SREC_DAMP",&srec_damp);
+  if(srec_f16+srec_damp>1){
+    fprintf(stderr,"cwen: CWEN_SREC_F16 and CWEN_SREC_DAMP are mutually exclusive\n");exit(1);
+  }
+  g_srec_mode=srec_damp?SREC_DAMP:(srec_f16?SREC_F16:SREC_F32);
+  if(env_int("CWEN_KV_BUDGET",&v)){
+    if(v<16||v>=g_ctx){
+      fprintf(stderr,"cwen: CWEN_KV_BUDGET must be in [16,%d)\n",g_ctx);exit(1);}
+    g_kv_budget=v;
+  }
+  env_bool("CWEN_PREFIX_CACHE",&g_prefix_cache);
   if(env_int("CWEN_STREAM",&v)){
     if(v!=0&&v!=1){fprintf(stderr,"cwen: CWEN_STREAM must be 0 or 1\n");exit(1);}
     g_stream_mode=v;
@@ -9075,8 +9440,11 @@ static void rope_env_init(void) {
     g_yarn_on=1;
   }
   const char *kv_str=g_kv_mode==KV_F32?"f32":(g_kv_mode==KV_Q8?"q8_0(sink4)":(g_kv_mode==KV_PQ4?"pq4(k=q8,v=pq4/f16b,sink4)":"f16"));
-  fprintf(stderr,"ctx: %d%s (kv=%s%s)\n",g_ctx,g_yarn_on?" (yaRN)":"",kv_str,
-          g_srec_f16?", srec=f16":"");
+  const char *sr_str=g_srec_mode==SREC_DAMP?", srec=damp(16f16+112q8)":(g_srec_mode==SREC_F16?", srec=f16":"");
+  fprintf(stderr,"ctx: %d%s (kv=%s%s",g_ctx,g_yarn_on?" (yaRN)":"",kv_str,sr_str);
+  if(g_kv_budget) fprintf(stderr,", deltas_budget=%d",g_kv_budget);
+  if(g_prefix_cache) fprintf(stderr,", prefix_cache=1");
+  fprintf(stderr,")\n");
 }
 
 static void cwen_omp_init(int argc,char **argv){
@@ -9817,8 +10185,9 @@ int cw_fuzz_ngcache(const char *path,const char *path2){
    tokens[n_tok-1] (dump mode recomputes it per position inside forward_ex). */
 static void prefill_forward(const int *tokens,int n_tok){
   pos_n=0;
+  kv_n=0;
   const char *ddir=dump_dir();
-  if((ddir&&ddir[0])||n_tok<2){
+  if((ddir&&ddir[0])||g_kv_budget||n_tok<2){
     for(int i=0;i<n_tok;i++){
       forward_ex(tokens[i], ddir&&ddir[0] ? 1 : i+1==n_tok);
       if(dflash_on) dflash_commit(pos_n,DTapSer);
@@ -9890,8 +10259,9 @@ static int dspark_trim_draft(int E, const int *acc, const int *tot, float min_su
 
 static int generate_tokens_spec(const int *tokens,int n_tok,int n_gen,
                                 tok_emit emit,void *emit_ud){
-  static int hist[2*MAX_SEQ];
-  static int blk[SPEC_BMAX];
+  int *hist=malloc((size_t)2*(size_t)g_ctx*sizeof(int));
+  if(!hist){fprintf(stderr,"oom (spec hist)\n");exit(1);}
+  int blk[SPEC_BMAX];
   int dspark_acc[SPEC_BMAX]={0}, dspark_tot[SPEC_BMAX]={0};
   if(dump_dir()&&dump_dir()[0])
     fprintf(stderr,"cwen: CWEN_DUMP covers prefill only under CWEN_SPEC=1\n");
@@ -10028,6 +10398,7 @@ static int generate_tokens_spec(const int *tokens,int n_tok,int n_gen,
   if(mtp_use&&Scfg_debug)
     fprintf(stderr,"mtp: step %.2fs/%ld  head %.2fs/%ld  commit %.2fs\n",
             mtp_t_step,mtp_n_step,mtp_t_head,mtp_n_head,mtp_t_commit);
+  free(hist);
   return n;
 }
 
@@ -10079,8 +10450,8 @@ static void layer_linear_batch(int layer, int B) {
       Sbb[(size_t)s*LVH+i]=sigmoid(Sbb[(size_t)s*LVH+i]);
     }
   for(int s=0;s<B;s++){
-    conv1d_update_state(layer,Bseq[s].Cstate,Bqkvb+(size_t)s*QKV_DIM);
-    gdn_step_state(layer,Bseq[s].Srec,Bseq[s].Srec16,
+    conv1d_update_state(layer,Bseq[s].Cstate,Bseq[s].Cpos,Bqkvb+(size_t)s*QKV_DIM);
+    gdn_step_state(layer,Bseq[s].Srec,Bseq[s].Srec16,Bseq[s].SrecDamp,
                    Bqkvb+(size_t)s*QKV_DIM,Bzb+(size_t)s*Zh,
                    Sab+(size_t)s*LVH,Sbb+(size_t)s*LVH,Bgdno+(size_t)s*Zh);
   }
@@ -10175,7 +10546,9 @@ static void forward_batch(const int *toks, int *positions, int B) {
 static void batch_init_from_seq0(int B) {
   Bseq[0].Srec=Srec;
   Bseq[0].Srec16=Srec16;
+  Bseq[0].SrecDamp=SrecDamp;
   Bseq[0].Cstate=Cstate;
+  memcpy(Bseq[0].Cpos,Cpos,sizeof Cpos);
   Bseq[0].Ksink=Ksink;
   Bseq[0].Vsink=Vsink;
   Bseq[0].pos=pos_n;
@@ -10188,9 +10561,11 @@ static void batch_init_from_seq0(int B) {
   size_t kb_slot=kv_k_slot_bytes();
   for(int s=1;s<B;s++){
     Bseq[s].pos=Bseq[0].pos;
-    if(g_srec_f16) snap_copy(Bseq[s].Srec16,Bseq[0].Srec16,srec_bytes());
-    else           snap_copy(Bseq[s].Srec,  Bseq[0].Srec,  srec_bytes());
+    if(g_srec_mode==SREC_DAMP)     snap_copy(Bseq[s].SrecDamp,Bseq[0].SrecDamp,srec_bytes());
+    else if(g_srec_mode==SREC_F16) snap_copy(Bseq[s].Srec16,  Bseq[0].Srec16,  srec_bytes());
+    else                           snap_copy(Bseq[s].Srec,    Bseq[0].Srec,    srec_bytes());
     memcpy(Bseq[s].Cstate,Bseq[0].Cstate,cs_bytes);
+    memcpy(Bseq[s].Cpos,Bseq[0].Cpos,sizeof Cpos);
     if(kv_uses_sink()){
       memcpy(Bseq[s].Ksink,Bseq[0].Ksink,kv_sink_bytes());
       memcpy(Bseq[s].Vsink,Bseq[0].Vsink,kv_sink_bytes());
@@ -10272,16 +10647,81 @@ static void wr_u32_stdout(uint32_t v) {
 }
 
 static int server_loop(void) {
-  static int tokens[MAX_SEQ];
+  int *tokens = malloc((size_t)g_ctx * sizeof(int));
+  int *out    = malloc((size_t)g_ctx * sizeof(int));
+  int *pc_toks = NULL;
+  int pc_len = 0;
+  float *pc_logits = NULL;
+  if(!tokens || !out){ fprintf(stderr,"oom (server)\n"); exit(1); }
+  if(g_prefix_cache && !spec_enabled && !g_kv_budget){
+    pc_toks   = malloc((size_t)g_ctx * sizeof(int));
+    pc_logits = aligned_alloc(64, ALIGN64((size_t)V * sizeof(float)));
+    if(!pc_toks || !pc_logits){ fprintf(stderr,"oom (prefix cache)\n"); exit(1); }
+  }
   for (;;) {
     uint32_t n_prompt,n_gen;
     int r=server_read_frame(stdin,tokens,&n_prompt,&n_gen);
-    if(r<0) return 0; /* EOF: clean close between frames or mid-frame */
+    if(r<0){ free(pc_logits); free(pc_toks); free(out); free(tokens); return 0; } /* EOF: clean close between frames or mid-frame */
     if(r==0){ wr_u32_stdout(0); fflush(stdout); continue; }
-    reset_state();
-    static int out[MAX_SEQ];
     tok_sink sink = { .out = out, .n = 0 };
-    int n_out = generate_tokens(tokens, (int)n_prompt, (int)n_gen, sink_store, &sink);
+    int n_out = 0;
+    if(pc_logits && (int)n_prompt > 0 && (int)n_prompt <= g_ctx){
+      int np = (int)n_prompt;
+      if(pc_len > 0 && np >= pc_len && memcmp(tokens, pc_toks, (size_t)pc_len * sizeof(int)) == 0){
+        /* Prefix hit: restore GDN state checkpoint; KV slots [0..pc_len-1] are untouched. */
+        int hit_len = pc_len;
+        snap_load();
+        pos_n = pc_len - 1;
+        mtp_hpos = -1;
+        if(np == pc_len){
+          memcpy(logits, pc_logits, (size_t)V * sizeof(float));
+        } else {
+          int i = pc_len;
+          while(i < np){
+            int B = np - i;
+            if(B > PF_CHUNK) B = PF_CHUNK;
+            if(B > g_ctx - 1 - pos_n) B = g_ctx - 1 - pos_n;
+            if(B <= 0) break;
+            if(B == 1){
+              pos_n++;
+              forward_ex(tokens[i], i + 1 == np);
+            } else {
+              forward_block(tokens + i, B, 0);
+              if(i + B == np){
+                rmsnorm(xb, BXres + (size_t)(B - 1) * H, (const float*)output_norm.data, H);
+                gemv_lm_head(xb, logits);
+              }
+            }
+            i += B;
+          }
+          pc_len = np;
+          memcpy(pc_toks, tokens, (size_t)np * sizeof(int));
+          snap_save();
+          memcpy(pc_logits, logits, (size_t)V * sizeof(float));
+        }
+        fprintf(stderr, "prefix_cache: hit %d/%d tokens\n", hit_len, np);
+      } else {
+        reset_state();
+        prefill_forward(tokens, np);
+        pc_len = np;
+        memcpy(pc_toks, tokens, (size_t)np * sizeof(int));
+        snap_save();
+        memcpy(pc_logits, logits, (size_t)V * sizeof(float));
+      }
+      for(int g = 0; g < (int)n_gen; g++){
+        if(pos_n + 1 >= g_ctx) break;
+        int next = argmax_logits();
+        sink_store(next, g, &sink);
+        n_out++;
+        if(g + 1 == (int)n_gen) break;
+        pos_n++;
+        forward_ex(next, 1);
+      }
+      warn_ctx_short(n_out, (int)n_gen);
+    } else {
+      reset_state();
+      n_out = generate_tokens(tokens, (int)n_prompt, (int)n_gen, sink_store, &sink);
+    }
     wr_u32_stdout((uint32_t)n_out);
     wr_reply_or_die(out,(size_t)n_out);
     if(fflush(stdout)){ fprintf(stderr,"cwen server: reply flush failed\n"); exit(1); }
@@ -10319,12 +10759,15 @@ static void run_usage(FILE *out) {
     "  CWEN_FAST_INT8=1       on-the-fly Q8_0/Q8_K act + int8 dot\n"
     "  CWEN_ACT_SPARSITY=F    skip Q8_0 32-elem blocks with amax <= F (default 0)\n"
     "  CWEN_SERVER=1          persistent binary-frame server on stdin/stdout\n"
+    "  CWEN_PREFIX_CACHE=1    reuse prefilled prefix across CWEN_SERVER requests\n"
     "  CWEN_BATCH=B           batched decode sequences, 1..8 (default 1)\n"
-    "  CWEN_CTX=N             context window, 64..32768 (default 4096)\n"
+    "  CWEN_CTX=N             context window, 64..1048576 (default 4096)\n"
     "  CWEN_KV_F32=1          store KV cache in FP32 instead of FP16\n"
     "  CWEN_KV_Q8=1           store KV cache in Q8_0 (int8) with FP16 sink4\n"
     "  CWEN_KV_PQ4=1          asymmetric KV: Q8_0 K + PlanarQuant 4-bit V (FP16 boundary+sink4)\n"
+    "  CWEN_KV_BUDGET=N       DeltaS GDN-drift guided KV cache eviction cap (16..CWEN_CTX)\n"
     "  CWEN_SREC_F16=1        store GDN recurrent state in FP16 (-50%% RAM)\n"
+    "  CWEN_SREC_DAMP=1       DAMP mixed-precision GDN state: 16 FP16 + 112 Q8_0 rows (-70.2%% RAM)\n"
     "  CWEN_STREAM=0|1        force resident (0) or streaming (1) weights\n"
     "                         (unset = auto when model > 75%% MemAvailable)\n"
     "  CWEN_ROPE_YARN=o,f     YaRN long-context scaling: original max,\n"
@@ -10455,13 +10898,15 @@ int main(int argc, char **argv) {
     free_state();
     return rc;
   }
-  int tokens[MAX_SEQ]; int n_tok=0;
+  int *tokens=malloc((size_t)g_ctx*sizeof(int));
+  if(!tokens){fprintf(stderr,"oom (tokens)\n");free_state();return 1;}
+  int n_tok=0;
   if(ids_path){
-    FILE *f=fopen(ids_path,"rb"); if(!f){perror(ids_path);free_state();return 1;}
+    FILE *f=fopen(ids_path,"rb"); if(!f){perror(ids_path);free(tokens);free_state();return 1;}
     while(n_tok<g_ctx && fread(&tokens[n_tok],4,1,f)==1){
       if(tokens[n_tok]<0||tokens[n_tok]>=V){
         fprintf(stderr,"%s: token %d out of range [0,%d)\n",ids_path,tokens[n_tok],V);
-        fclose(f); free_state(); return 1;
+        fclose(f); free(tokens); free_state(); return 1;
       }
       n_tok++;
     }
@@ -10469,7 +10914,7 @@ int main(int argc, char **argv) {
     struct stat st;
     int stok=!fstat(fileno(f),&st);
     fclose(f);
-    if(rderr){fprintf(stderr,"%s: read error\n",ids_path);free_state();return 1;}
+    if(rderr){fprintf(stderr,"%s: read error\n",ids_path);free(tokens);free_state();return 1;}
     if(stok && st.st_size>0){
       if((unsigned long long)st.st_size%4u)
         fprintf(stderr,"%s: warning: size %lld is not a multiple of 4; ignoring trailing bytes\n",
@@ -10481,7 +10926,7 @@ int main(int argc, char **argv) {
   } else {
     tokens[0]=248044; n_tok=1;
   }
-  if(n_tok<1){fprintf(stderr,"cwen: %s: no tokens in prompt\n",ids_path);free_state();return 1;}
+  if(n_tok<1){fprintf(stderr,"cwen: %s: no tokens in prompt\n",ids_path);free(tokens);free_state();return 1;}
 
   fprintf(stderr,"prefill %d tokens...\n",n_tok);
   if(g_batch>1){
@@ -10490,6 +10935,7 @@ int main(int argc, char **argv) {
     int emitted=generate_tokens(tokens,n_tok,n_predict,sink_print,NULL);
     if(emitted>0) putchar('\n');
   }
+  free(tokens);
   /* Same policy as wr_reply_or_die: tokens are the product. SIGPIPE covers a
      closed pipe, but a latched stdout error (redirected stdout on a full
      disk) must not exit 0 after dropping output. */

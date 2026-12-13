@@ -125,3 +125,34 @@ Auditing `maci0/cachelm` exposed five direct cache-hierarchy optimizations for `
 2. **Naive `Q8_0` VNNI at `B=1` without `Q8_K` superblocks**: Per-16-element `cvtepi32_ps` made `Q6_K` slightly slower than FP32 (`202 vs 197 ms` in `v0.4.0`). Fixed in `v0.5.0` with `Q8_K` 256-weight integer accumulation (`98.2 ms`, 2.0x faster).
 3. **4-row multirow FP32 Q4 GEMV at `B=1`**: Regressed e2e tok/s due to concurrent DRAM stream thrashing (`docs/OPTIMIZE.md`), whereas 4-row **INT8** (`Q8act` is 4x smaller than FP32 `x`) gained +28% on `ffn_gate` and +29% on `attn_qkv`.
 4. **LRU eviction for partial-RAM weight streaming**: Collapses to 0% hit rate on cyclic 64-layer scans (`agave` benchmark); always use MRU or explicit sub-block `MADV_DONTNEED`.
+
+
+---
+
+## v0.9.0 Research Synthesis & Empirical Results (2026-12-13)
+
+### 1. DAMP: Mixed-Precision GDN Recurrent State (`CWEN_SREC_DAMP=1`)
+- **Paper:** *DAMP: Dynamic Outlier-Aware Mixed-Precision Quantization for Linear-Attention Recurrent States* ([arXiv:2608.27513v2](https://arxiv.org/html/2608.27513), 2026).
+- **Finding:** Uniform INT8/FP8 quantization of Gated DeltaNet recurrent state `S` degrades reasoning due to recursive error amplification; 12.5% (`K_hi = 16` of `128`) key channels account for ~69% of squared state error.
+- **Implementation (`run.c` `DampHead`, `gdn_head_damp`):** Selects top-16 key-energy rows per head in FP16 (`4,096 B`) and stores the remaining 112 key rows in `Q8_0` (`15,232 B`), total `19,520 B/head` (`42.9 MiB` across all 48 linear layers x 48 heads, **-70.2%** vs 144 MiB FP32).
+- **Measured Result:** Full 27B streaming Peak RSS drops to **117.2 MiB (-94.0% vs v0.1.0's 1,969.3 MiB)**; `plain == CWEN_SPEC=1` and `B=4 == B=1` are 100% bit-exact.
+
+### 2. DeltaS: GDN-State-Drift Guided KV Eviction (`CWEN_KV_BUDGET=N`)
+- **Paper:** *DeltaS: Training-Free KV Cache Eviction for Hybrid Linear-Full Attention via State Drift* (Kwon et al., 2026).
+- **Finding:** Hybrid GDN + Full-Attention architectures already compute `delta[j] = beta_h * (v[j] - g * sk_raw[j])` in every linear layer. Its squared L2 norm `||delta||^2` measures recurrent state surprise with zero proxy queries or attention-matrix materialization.
+- **Implementation (`run.c` `kv_evict_deltas`):** Accumulates `||delta||^2` across GDN layers per token; on hitting `CWEN_KV_BUDGET`, protects `KV_SINK_TOKS=4` sinks + recent window + 4 temporal buckets ranked by DeltaS drift, compacting post-RoPE `Kchunk`/`Vchunk` in-place across all `L_FULL=16` layers (compatible with FP32/FP16/Q8/PQ4).
+
+### 3. Agent-Loop Prefix Resume (`CWEN_PREFIX_CACHE=1`)
+- **Inspiration:** RadixAttention (SGLang) & `openset-llm` prefix checkpointing.
+- **Implementation (`run.c` `server_loop`):** Checkpoints `(Srec, Cstate, Cpos, logits)` at prompt end; consecutive requests matching the cached prefix restore GDN state in O(1) while reusing untouched KV slots `[0..pc_len-1]` and only prefilling new suffix tokens (100% bit-exact).
+
+### 4. Microarchitectural Finding: `vrcpps`+NR vs `vdivps` on Haswell/Broadwell Xeon
+- Replacing `vdivps` with `_mm256_rcp_ps` + 1 NR step (`rcp256_nr`) + 2x unrolling in `silu_vec`/`silu_mul` measured `-5.8%` / `-7.2%` on this 2-vCPU Haswell/Broadwell Xeon because `vrcpps`+FMA competes on Port 0/1 with `exp256`'s FMA chain, whereas `vdivps` executes on the dedicated divider pipeline in parallel. On AVX-512 Skylake-X/Zen 5 (`vrcp14ps`), throughput is higher; documented here as a hardware-dependent trade-off.
+
+### 5. Long-Context Scaling: 262,144 (256K Native) & 1,048,576 (1M YaRN `262144,4`)
+- Raised `MAX_SEQ` to `1,048,576` with heap-allocated token buffers (keeping static BSS at ~1.5 MiB) and lazy 512-token KV chunks.
+- **RoPE:** `rope_apply` is O(1) constant (`0.182-0.193 us`) from `4K` to `262,144` native and `1,048,576` YaRN (`bad = 0`, zero NaNs/Infs; YaRN `mscale = 1.1386` verified).
+- **Full-Attention Decode (2T AVX2, FlashDecoding + Sparse-V, `L_FULL=16`):**
+  - **262,144 (256K Native):** FP16 `5,297 ms` (`16.0 GiB`), `Q8_0` **`4,209 ms`** (`8.5 GiB`, 1.26x faster, -93.8% vs v0.1.0), DeltaS `4K` **`55.3 ms`** (`0.13 GiB`, **96x faster**).
+  - **1,048,576 (1M YaRN 4x):** FP16 `19,556 ms` (`64.0 GiB`), `Q8_0` **`16,341 ms`** (`34.0 GiB`, 1.20x faster, -93.8% vs v0.1.0), DeltaS `4K` **`55.3 ms`** (`0.13 GiB`, **354x faster**).
+  - **End-to-End 27B `./run`:** `0.382 tok/s` (256K Native FP32), `0.582 tok/s` (1M YaRN + `FAST_INT8` + `DAMP` + `PQ4`), `0.499 tok/s` (1M YaRN + `STREAM` + `DAMP` + `DeltaS 4K` at **117.2 MiB Peak RSS**).

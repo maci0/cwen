@@ -118,6 +118,23 @@ Acceptance is precision-sensitive: drafter weights want **Q8_0 or better**
 &nbsp;
 <img src="docs/assets/v070_callgrind.svg" width="400" />
 </div>
+
+### Long-Context Scaling: 262,144 (256K Native) & 1,048,576 (1M YaRN)
+
+`CWEN_CTX` supports up to **1,048,576 tokens** (`262,144` native, `1,048,576` via `CWEN_ROPE_YARN=262144,4`) with O(1) `rope_apply` (`0.18-0.19 us`) and lazy 512-token KV chunks. Measured on 2-vCPU AVX2+FMA (Qwen3.8-27B, `L_FULL=16`, FlashDecoding + Sparse-V):
+
+| Context | Mode | 16L Attention (ms/tok) | 16L KV RAM | Notes |
+|---|---|---:|---:|---|
+| 262,144 (256K Native) | FP16 (default) | 5,297 ms | 16.0 GiB | -88.4% vs v0.1.0 FP32 (137.4 GiB) |
+| 262,144 (256K Native) | `CWEN_KV_Q8=1` (sink4) | 4,209 ms | 8.5 GiB | 1.26x faster, -93.8% KV RAM |
+| 262,144 (256K Native) | `CWEN_KV_BUDGET=4096` (DeltaS) | **55.3 ms** | **0.13 GiB** | **96x faster**, O(1) bounded memory |
+| 1,048,576 (1M YaRN 4x) | FP16 (default) | 19,556 ms | 64.0 GiB | -88.4% vs v0.1.0 FP32 (549.8 GiB) |
+| 1,048,576 (1M YaRN 4x) | `CWEN_KV_Q8=1` (sink4) | 16,341 ms | 34.0 GiB | 1.20x faster, -93.8% KV RAM |
+| 1,048,576 (1M YaRN 4x) | `CWEN_KV_BUDGET=4096` (DeltaS) | **55.3 ms** | **0.13 GiB** | **354x faster**, **117.2 MiB** total 27B RSS w/ `STREAM+DAMP` |
+
+<div align="center">
+<img src="docs/assets/v090_long_ctx_256k_1m.svg" width="820" />
+</div>
 <br/>
 <div align="center">
 <img src="docs/assets/v060_batch_toks.svg" width="810" />
