@@ -1,0 +1,610 @@
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" width="1400" height="182" onload="init(evt)" viewBox="0 0 1400 182" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<!-- Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples. -->
+<!-- NOTES:  -->
+<defs>
+	<linearGradient id="background" y1="0" y2="1" x1="0" x2="0" >
+		<stop stop-color="#eeeeee" offset="5%" />
+		<stop stop-color="#eeeeb0" offset="95%" />
+	</linearGradient>
+</defs>
+<style type="text/css">
+	text { font-family:Verdana; font-size:12px; fill:rgb(0,0,0); }
+	#search, #ignorecase { opacity:0.1; cursor:pointer; }
+	#search:hover, #search.show, #ignorecase:hover, #ignorecase.show { opacity:1; }
+	#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+	#title { text-anchor:middle; font-size:17px}
+	#unzoom { cursor:pointer; }
+	#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+	.hide { display:none; }
+	.parent { opacity:0.5; }
+</style>
+<script type="text/ecmascript">
+<![CDATA[
+	"use strict";
+	var details, searchbtn, unzoombtn, matchedtxt, svg, searching, currentSearchTerm, ignorecase, ignorecaseBtn;
+	function init(evt) {
+		details = document.getElementById("details").firstChild;
+		searchbtn = document.getElementById("search");
+		ignorecaseBtn = document.getElementById("ignorecase");
+		unzoombtn = document.getElementById("unzoom");
+		matchedtxt = document.getElementById("matched");
+		svg = document.getElementsByTagName("svg")[0];
+		searching = 0;
+		currentSearchTerm = null;
+
+		// use GET parameters to restore a flamegraphs state.
+		var params = get_params();
+		if (params.x && params.y)
+			zoom(find_group(document.querySelector('[x="' + params.x + '"][y="' + params.y + '"]')));
+                if (params.s) search(params.s);
+	}
+
+	// event listeners
+	window.addEventListener("click", function(e) {
+		var target = find_group(e.target);
+		if (target) {
+			if (target.nodeName == "a") {
+				if (e.ctrlKey === false) return;
+				e.preventDefault();
+			}
+			if (target.classList.contains("parent")) unzoom(true);
+			zoom(target);
+			if (!document.querySelector('.parent')) {
+				// we have basically done a clearzoom so clear the url
+				var params = get_params();
+				if (params.x) delete params.x;
+				if (params.y) delete params.y;
+				history.replaceState(null, null, parse_params(params));
+				unzoombtn.classList.add("hide");
+				return;
+			}
+
+			// set parameters for zoom state
+			var el = target.querySelector("rect");
+			if (el && el.attributes && el.attributes.y && el.attributes._orig_x) {
+				var params = get_params()
+				params.x = el.attributes._orig_x.value;
+				params.y = el.attributes.y.value;
+				history.replaceState(null, null, parse_params(params));
+			}
+		}
+		else if (e.target.id == "unzoom") clearzoom();
+		else if (e.target.id == "search") search_prompt();
+		else if (e.target.id == "ignorecase") toggle_ignorecase();
+	}, false)
+
+	// mouse-over for info
+	// show
+	window.addEventListener("mouseover", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = "Function: " + g_to_text(target);
+	}, false)
+
+	// clear
+	window.addEventListener("mouseout", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = ' ';
+	}, false)
+
+	// ctrl-F for search
+	// ctrl-I to toggle case-sensitive search
+	window.addEventListener("keydown",function (e) {
+		if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+			e.preventDefault();
+			search_prompt();
+		}
+		else if (e.ctrlKey && e.keyCode === 73) {
+			e.preventDefault();
+			toggle_ignorecase();
+		}
+	}, false)
+
+	// functions
+	function get_params() {
+		var params = {};
+		var paramsarr = window.location.search.substr(1).split('&');
+		for (var i = 0; i < paramsarr.length; ++i) {
+			var tmp = paramsarr[i].split("=");
+			if (!tmp[0] || !tmp[1]) continue;
+			params[tmp[0]]  = decodeURIComponent(tmp[1]);
+		}
+		return params;
+	}
+	function parse_params(params) {
+		var uri = "?";
+		for (var key in params) {
+			uri += key + '=' + encodeURIComponent(params[key]) + '&';
+		}
+		if (uri.slice(-1) == "&")
+			uri = uri.substring(0, uri.length - 1);
+		if (uri == '?')
+			uri = window.location.href.split('?')[0];
+		return uri;
+	}
+	function find_child(node, selector) {
+		var children = node.querySelectorAll(selector);
+		if (children.length) return children[0];
+	}
+	function find_group(node) {
+		var parent = node.parentElement;
+		if (!parent) return;
+		if (parent.id == "frames") return node;
+		return find_group(parent);
+	}
+	function orig_save(e, attr, val) {
+		if (e.attributes["_orig_" + attr] != undefined) return;
+		if (e.attributes[attr] == undefined) return;
+		if (val == undefined) val = e.attributes[attr].value;
+		e.setAttribute("_orig_" + attr, val);
+	}
+	function orig_load(e, attr) {
+		if (e.attributes["_orig_"+attr] == undefined) return;
+		e.attributes[attr].value = e.attributes["_orig_" + attr].value;
+		e.removeAttribute("_orig_"+attr);
+	}
+	function g_to_text(e) {
+		var text = find_child(e, "title").firstChild.nodeValue;
+		return (text)
+	}
+	function g_to_func(e) {
+		var func = g_to_text(e);
+		// if there's any manipulation we want to do to the function
+		// name before it's searched, do it here before returning.
+		return (func);
+	}
+	function update_text(e) {
+		var r = find_child(e, "rect");
+		var t = find_child(e, "text");
+		var w = parseFloat(r.attributes.width.value) -3;
+		var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+		t.attributes.x.value = parseFloat(r.attributes.x.value) + 3;
+
+		// Smaller than this size won't fit anything
+		if (w < 2 * 12 * 0.59) {
+			t.textContent = "";
+			return;
+		}
+
+		t.textContent = txt;
+		var sl = t.getSubStringLength(0, txt.length);
+		// check if only whitespace or if we can fit the entire string into width w
+		if (/^ *$/.test(txt) || sl < w)
+			return;
+
+		// this isn't perfect, but gives a good starting point
+		// and avoids calling getSubStringLength too often
+		var start = Math.floor((w/sl) * txt.length);
+		for (var x = start; x > 0; x = x-2) {
+			if (t.getSubStringLength(0, x + 2) <= w) {
+				t.textContent = txt.substring(0, x) + "..";
+				return;
+			}
+		}
+		t.textContent = "";
+	}
+
+	// zoom
+	function zoom_reset(e) {
+		if (e.attributes != undefined) {
+			orig_load(e, "x");
+			orig_load(e, "width");
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_reset(c[i]);
+		}
+	}
+	function zoom_child(e, x, ratio) {
+		if (e.attributes != undefined) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = (parseFloat(e.attributes.x.value) - x - 10) * ratio + 10;
+				if (e.tagName == "text")
+					e.attributes.x.value = find_child(e.parentNode, "rect[x]").attributes.x.value + 3;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseFloat(e.attributes.width.value) * ratio;
+			}
+		}
+
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_child(c[i], x - 10, ratio);
+		}
+	}
+	function zoom_parent(e) {
+		if (e.attributes) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = 10;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseInt(svg.width.baseVal.value) - (10 * 2);
+			}
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_parent(c[i]);
+		}
+	}
+	function zoom(node) {
+		var attr = find_child(node, "rect").attributes;
+		var width = parseFloat(attr.width.value);
+		var xmin = parseFloat(attr.x.value);
+		var xmax = parseFloat(xmin + width);
+		var ymin = parseFloat(attr.y.value);
+		var ratio = (svg.width.baseVal.value - 2 * 10) / width;
+
+		// XXX: Workaround for JavaScript float issues (fix me)
+		var fudge = 0.0001;
+
+		unzoombtn.classList.remove("hide");
+
+		var el = document.getElementById("frames").children;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var a = find_child(e, "rect").attributes;
+			var ex = parseFloat(a.x.value);
+			var ew = parseFloat(a.width.value);
+			var upstack;
+			// Is it an ancestor
+			if (0 == 0) {
+				upstack = parseFloat(a.y.value) > ymin;
+			} else {
+				upstack = parseFloat(a.y.value) < ymin;
+			}
+			if (upstack) {
+				// Direct ancestor
+				if (ex <= xmin && (ex+ew+fudge) >= xmax) {
+					e.classList.add("parent");
+					zoom_parent(e);
+					update_text(e);
+				}
+				// not in current path
+				else
+					e.classList.add("hide");
+			}
+			// Children maybe
+			else {
+				// no common path
+				if (ex < xmin || ex + fudge >= xmax) {
+					e.classList.add("hide");
+				}
+				else {
+					zoom_child(e, xmin, ratio);
+					update_text(e);
+				}
+			}
+		}
+		search();
+	}
+	function unzoom(dont_update_text) {
+		unzoombtn.classList.add("hide");
+		var el = document.getElementById("frames").children;
+		for(var i = 0; i < el.length; i++) {
+			el[i].classList.remove("parent");
+			el[i].classList.remove("hide");
+			zoom_reset(el[i]);
+			if(!dont_update_text) update_text(el[i]);
+		}
+		search();
+	}
+	function clearzoom() {
+		unzoom();
+
+		// remove zoom state
+		var params = get_params();
+		if (params.x) delete params.x;
+		if (params.y) delete params.y;
+		history.replaceState(null, null, parse_params(params));
+	}
+
+	// search
+	function toggle_ignorecase() {
+		ignorecase = !ignorecase;
+		if (ignorecase) {
+			ignorecaseBtn.classList.add("show");
+		} else {
+			ignorecaseBtn.classList.remove("show");
+		}
+		reset_search();
+		search();
+	}
+	function reset_search() {
+		var el = document.querySelectorAll("#frames rect");
+		for (var i = 0; i < el.length; i++) {
+			orig_load(el[i], "fill")
+		}
+		var params = get_params();
+		delete params.s;
+		history.replaceState(null, null, parse_params(params));
+	}
+	function search_prompt() {
+		if (!searching) {
+			var term = prompt("Enter a search term (regexp " +
+			    "allowed, eg: ^ext4_)"
+			    + (ignorecase ? ", ignoring case" : "")
+			    + "\nPress Ctrl-i to toggle case sensitivity", "");
+			if (term != null) search(term);
+		} else {
+			reset_search();
+			searching = 0;
+			currentSearchTerm = null;
+			searchbtn.classList.remove("show");
+			searchbtn.firstChild.nodeValue = "Search"
+			matchedtxt.classList.add("hide");
+			matchedtxt.firstChild.nodeValue = ""
+		}
+	}
+	function search(term) {
+		if (term) currentSearchTerm = term;
+		if (currentSearchTerm === null) return;
+
+		var re = new RegExp(currentSearchTerm, ignorecase ? 'i' : '');
+		var el = document.getElementById("frames").children;
+		var matches = new Object();
+		var maxwidth = 0;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var func = g_to_func(e);
+			var rect = find_child(e, "rect");
+			if (func == null || rect == null)
+				continue;
+
+			// Save max width. Only works as we have a root frame
+			var w = parseFloat(rect.attributes.width.value);
+			if (w > maxwidth)
+				maxwidth = w;
+
+			if (func.match(re)) {
+				// highlight
+				var x = parseFloat(rect.attributes.x.value);
+				orig_save(rect, "fill");
+				rect.attributes.fill.value = "rgb(230,0,230)";
+
+				// remember matches
+				if (matches[x] == undefined) {
+					matches[x] = w;
+				} else {
+					if (w > matches[x]) {
+						// overwrite with parent
+						matches[x] = w;
+					}
+				}
+				searching = 1;
+			}
+		}
+		if (!searching)
+			return;
+		var params = get_params();
+		params.s = currentSearchTerm;
+		history.replaceState(null, null, parse_params(params));
+
+		searchbtn.classList.add("show");
+		searchbtn.firstChild.nodeValue = "Reset Search";
+
+		// calculate percent matched, excluding vertical overlap
+		var count = 0;
+		var lastx = -1;
+		var lastw = 0;
+		var keys = Array();
+		for (k in matches) {
+			if (matches.hasOwnProperty(k))
+				keys.push(k);
+		}
+		// sort the matched frames by their x location
+		// ascending, then width descending
+		keys.sort(function(a, b){
+			return a - b;
+		});
+		// Step through frames saving only the biggest bottom-up frames
+		// thanks to the sort order. This relies on the tree property
+		// where children are always smaller than their parents.
+		var fudge = 0.0001;	// JavaScript floating point
+		for (var k in keys) {
+			var x = parseFloat(keys[k]);
+			var w = matches[keys[k]];
+			if (x >= lastx + lastw - fudge) {
+				count += w;
+				lastx = x;
+				lastw = w;
+			}
+		}
+		// display matched percent
+		matchedtxt.classList.remove("hide");
+		var pct = 100 * count / maxwidth;
+		if (pct != 100) pct = pct.toFixed(1)
+		matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+	}
+]]>
+</script>
+<rect x="0.0" y="0" width="1400.0" height="182.0" fill="url(#background)"  />
+<text id="title" x="700.00" y="24" >cwen v0.1.0 Callgrind Ir FlameGraph</text>
+<text id="details" x="10.00" y="165" > </text>
+<text id="unzoom" x="10.00" y="24" class="hide">Reset Zoom</text>
+<text id="search" x="1290.00" y="24" >Search</text>
+<text id="ignorecase" x="1374.00" y="24" >ic</text>
+<text id="matched" x="1290.00" y="165" > </text>
+<g id="frames">
+<g >
+<title>rmsnorm.constprop.0 (3,080,400 Ir, 0.79%)</title><rect x="812.6" y="85" width="10.9" height="15.0" fill="rgb(247,196,46)" rx="2" ry="2" />
+<text  x="815.58" y="95.5" ></text>
+</g>
+<g >
+<title>0x000000000010a6c0 (4,027,014 Ir, 1.03%)</title><rect x="792.8" y="69" width="14.3" height="15.0" fill="rgb(225,96,22)" rx="2" ry="2" />
+<text  x="795.82" y="79.5" ></text>
+</g>
+<g >
+<title>k_dot_q4_0_bcol_fp32.constprop.0 (30,368,080 Ir, 7.79%)</title><rect x="165.5" y="101" width="107.5" height="15.0" fill="rgb(229,110,26)" rx="2" ry="2" />
+<text  x="168.47" y="111.5" >k_dot_q4_0_bc..</text>
+</g>
+<g >
+<title>k_conv1d_update.constprop.0 (23,402,840 Ir, 6.01%)</title><rect x="82.6" y="101" width="82.9" height="15.0" fill="rgb(235,138,33)" rx="2" ry="2" />
+<text  x="85.58" y="111.5" >k_conv1d_..</text>
+</g>
+<g >
+<title>__memcpy_avx_unaligned_erms (20,483,840 Ir, 5.26%)</title><rect x="10.0" y="85" width="72.6" height="15.0" fill="rgb(246,190,45)" rx="2" ry="2" />
+<text  x="13.03" y="95.5" >__memcpy..</text>
+</g>
+<g >
+<title>__expf_fma (52,224,000 Ir, 13.40%)</title><rect x="1204.2" y="69" width="185.0" height="15.0" fill="rgb(222,81,19)" rx="2" ry="2" />
+<text  x="1207.20" y="79.5" >__expf_fma</text>
+</g>
+<g >
+<title>dot_q6_K.constprop.0 (29,464,960 Ir, 7.56%)</title><rect x="588.4" y="85" width="104.3" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="591.37" y="95.5" >dot_q6_K.con..</text>
+</g>
+<g >
+<title>conv1d_update (23,402,200 Ir, 6.01%)</title><rect x="82.6" y="85" width="82.9" height="15.0" fill="rgb(254,226,54)" rx="2" ry="2" />
+<text  x="85.59" y="95.5" >conv1d_up..</text>
+</g>
+<g >
+<title>all (389,624,034 Ir, 100%)</title><rect x="10.0" y="133" width="1380.0" height="15.0" fill="rgb(213,39,9)" rx="2" ry="2" />
+<text  x="13.00" y="143.5" ></text>
+</g>
+<g >
+<title>reset_silu (69,671 Ir, 0.02%)</title><rect x="1389.8" y="101" width="0.2" height="15.0" fill="rgb(241,168,40)" rx="2" ry="2" />
+<text  x="1392.75" y="111.5" ></text>
+</g>
+<g >
+<title>k_silu_mul.constprop.0 (80,078,900 Ir, 20.55%)</title><rect x="828.1" y="101" width="283.6" height="15.0" fill="rgb(248,199,47)" rx="2" ry="2" />
+<text  x="831.08" y="111.5" >k_silu_mul.constprop.0</text>
+</g>
+<g >
+<title>k_rope_apply.constprop.0 (1,296,000 Ir, 0.33%)</title><rect x="823.5" y="101" width="4.6" height="15.0" fill="rgb(248,199,47)" rx="2" ry="2" />
+<text  x="826.49" y="111.5" ></text>
+</g>
+<g >
+<title>dot_q5_K.constprop.0 (38,008,000 Ir, 9.76%)</title><rect x="453.7" y="85" width="134.7" height="15.0" fill="rgb(252,219,52)" rx="2" ry="2" />
+<text  x="456.74" y="95.5" >dot_q5_K.constpro..</text>
+</g>
+<g >
+<title>GOMP_parallel (4,027,010 Ir, 1.03%)</title><rect x="792.8" y="53" width="14.3" height="15.0" fill="rgb(208,14,3)" rx="2" ry="2" />
+<text  x="795.82" y="63.5" ></text>
+</g>
+<g >
+<title>__memcpy_avx_unaligned_erms (163,776 Ir, 0.04%)</title><rect x="1389.2" y="69" width="0.6" height="15.0" fill="rgb(246,190,45)" rx="2" ry="2" />
+<text  x="1392.17" y="79.5" ></text>
+</g>
+<g >
+<title>k_dot_q4_0_fp32.constprop.0 (3,558,000 Ir, 0.91%)</title><rect x="273.0" y="101" width="12.6" height="15.0" fill="rgb(230,115,27)" rx="2" ry="2" />
+<text  x="276.03" y="111.5" ></text>
+</g>
+<g >
+<title>dot_q5_K.constprop.0 (38,920,192 Ir, 9.99%)</title><rect x="315.9" y="85" width="137.8" height="15.0" fill="rgb(252,219,52)" rx="2" ry="2" />
+<text  x="318.87" y="95.5" >dot_q5_K.constpro..</text>
+</g>
+<g >
+<title>k_silu_vec.constprop.0 (78,338,100 Ir, 20.11%)</title><rect x="1111.7" y="101" width="277.5" height="15.0" fill="rgb(251,215,51)" rx="2" ry="2" />
+<text  x="1114.71" y="111.5" >k_silu_vec.constprop.0</text>
+</g>
+<g >
+<title>k_dot_q4_1_fp32.constprop.0 (4,353,600 Ir, 1.12%)</title><rect x="300.4" y="101" width="15.5" height="15.0" fill="rgb(223,85,20)" rx="2" ry="2" />
+<text  x="303.44" y="111.5" ></text>
+</g>
+<g >
+<title>k_dot_q6_K_bcol_fp32.constprop.0 (29,468,840 Ir, 7.56%)</title><rect x="588.4" y="101" width="104.3" height="15.0" fill="rgb(241,169,40)" rx="2" ry="2" />
+<text  x="591.36" y="111.5" >k_dot_q6_K_b..</text>
+</g>
+<g >
+<title>__memcpy_avx_unaligned_erms (69,664 Ir, 0.02%)</title><rect x="1389.8" y="69" width="0.2" height="15.0" fill="rgb(246,190,45)" rx="2" ry="2" />
+<text  x="1392.75" y="79.5" ></text>
+</g>
+<g >
+<title>gdn_step._omp_fn.0 (4,023,396 Ir, 1.03%)</title><rect x="792.8" y="37" width="14.3" height="15.0" fill="rgb(213,40,9)" rx="2" ry="2" />
+<text  x="795.84" y="47.5" ></text>
+</g>
+<g >
+<title>k_l2norm_rows.constprop.0 (1,540,400 Ir, 0.40%)</title><rect x="807.1" y="101" width="5.5" height="15.0" fill="rgb(226,100,23)" rx="2" ry="2" />
+<text  x="810.10" y="111.5" ></text>
+</g>
+<g >
+<title>k_gdn_step_fp32 (4,661,968 Ir, 1.20%)</title><rect x="790.6" y="101" width="16.5" height="15.0" fill="rgb(206,5,1)" rx="2" ry="2" />
+<text  x="793.59" y="111.5" ></text>
+</g>
+<g >
+<title>0x000000000010a850 (69,666 Ir, 0.02%)</title><rect x="1389.8" y="85" width="0.2" height="15.0" fill="rgb(210,23,5)" rx="2" ry="2" />
+<text  x="1392.75" y="95.5" ></text>
+</g>
+<g >
+<title>gdn_step (4,661,932 Ir, 1.20%)</title><rect x="790.6" y="85" width="16.5" height="15.0" fill="rgb(209,21,5)" rx="2" ry="2" />
+<text  x="793.59" y="95.5" ></text>
+</g>
+<g >
+<title>0x000000000010a850 (163,780 Ir, 0.04%)</title><rect x="1389.2" y="85" width="0.6" height="15.0" fill="rgb(210,23,5)" rx="2" ry="2" />
+<text  x="1392.17" y="95.5" ></text>
+</g>
+<g >
+<title>rope_apply.constprop.0 (1,286,400 Ir, 0.33%)</title><rect x="823.5" y="85" width="4.6" height="15.0" fill="rgb(253,221,53)" rx="2" ry="2" />
+<text  x="826.52" y="95.5" ></text>
+</g>
+<g >
+<title>k_rmsnorm.constprop.0 (3,085,600 Ir, 0.79%)</title><rect x="812.6" y="101" width="10.9" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="815.56" y="111.5" ></text>
+</g>
+<g >
+<title>__expf_fma (12,288,000 Ir, 3.15%)</title><rect x="122.0" y="53" width="43.5" height="15.0" fill="rgb(222,81,19)" rx="2" ry="2" />
+<text  x="124.95" y="63.5" >__ex..</text>
+</g>
+<g >
+<title>0x000000000010a640 (393,216 Ir, 0.10%)</title><rect x="791.4" y="69" width="1.4" height="15.0" fill="rgb(229,112,26)" rx="2" ry="2" />
+<text  x="794.43" y="79.5" ></text>
+</g>
+<g >
+<title>k_dot_q6_K_fp32.constprop.0 (27,630,000 Ir, 7.09%)</title><rect x="692.7" y="101" width="97.9" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="695.73" y="111.5" >k_dot_q6_K_..</text>
+</g>
+<g >
+<title>reset_conv1d (163,792 Ir, 0.04%)</title><rect x="1389.2" y="101" width="0.6" height="15.0" fill="rgb(224,88,21)" rx="2" ry="2" />
+<text  x="1392.17" y="111.5" ></text>
+</g>
+<g >
+<title>run_callgrind_workload (389,624,034 Ir, 100.00%)</title><rect x="10.0" y="117" width="1380.0" height="15.0" fill="rgb(234,135,32)" rx="2" ry="2" />
+<text  x="13.00" y="127.5" >run_callgrind_workload</text>
+</g>
+<g >
+<title>0x000000000010a640 (55,705,600 Ir, 14.30%)</title><rect x="914.4" y="85" width="197.3" height="15.0" fill="rgb(229,112,26)" rx="2" ry="2" />
+<text  x="917.41" y="95.5" >0x000000000010a640</text>
+</g>
+<g >
+<title>k_dot_q4_1_bcol_fp32.constprop.0 (4,178,304 Ir, 1.07%)</title><rect x="285.6" y="101" width="14.8" height="15.0" fill="rgb(222,81,19)" rx="2" ry="2" />
+<text  x="288.64" y="111.5" ></text>
+</g>
+<g >
+<title>0x000000000010a640 (13,107,200 Ir, 3.36%)</title><rect x="119.1" y="69" width="46.4" height="15.0" fill="rgb(229,112,26)" rx="2" ry="2" />
+<text  x="122.05" y="79.5" >0x00..</text>
+</g>
+<g >
+<title>k_dot_q5_K_bcol_fp32.constprop.0 (38,923,296 Ir, 9.99%)</title><rect x="315.9" y="101" width="137.8" height="15.0" fill="rgb(248,198,47)" rx="2" ry="2" />
+<text  x="318.86" y="111.5" >k_dot_q5_K_bcol_f..</text>
+</g>
+<g >
+<title>k_dot_q5_K_fp32.constprop.0 (38,013,500 Ir, 9.76%)</title><rect x="453.7" y="101" width="134.7" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="456.72" y="111.5" >k_dot_q5_K_fp32.c..</text>
+</g>
+<g >
+<title>0x000000000010a640 (55,705,600 Ir, 14.30%)</title><rect x="1191.9" y="85" width="197.3" height="15.0" fill="rgb(229,112,26)" rx="2" ry="2" />
+<text  x="1194.87" y="95.5" >0x000000000010a640</text>
+</g>
+<g >
+<title>dot_q6_K.constprop.0 (27,623,400 Ir, 7.09%)</title><rect x="692.8" y="85" width="97.8" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="695.75" y="95.5" >dot_q6_K.co..</text>
+</g>
+<g >
+<title>__expf_fma (368,640 Ir, 0.09%)</title><rect x="791.5" y="53" width="1.3" height="15.0" fill="rgb(222,81,19)" rx="2" ry="2" />
+<text  x="794.52" y="63.5" ></text>
+</g>
+<g >
+<title>0x000000000010a850 (20,484,400 Ir, 5.26%)</title><rect x="10.0" y="101" width="72.6" height="15.0" fill="rgb(210,23,5)" rx="2" ry="2" />
+<text  x="13.03" y="111.5" >0x000000..</text>
+</g>
+<g >
+<title>__expf_fma (52,224,000 Ir, 13.40%)</title><rect x="926.7" y="69" width="185.0" height="15.0" fill="rgb(222,81,19)" rx="2" ry="2" />
+<text  x="929.74" y="79.5" >__expf_fma</text>
+</g>
+</g>
+</svg>
