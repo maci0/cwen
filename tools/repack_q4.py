@@ -1,48 +1,52 @@
 #!/usr/bin/env python3
-"""Offline GGUF Q4_0 → CWENR sidecar.
+"""Offline GGUF Q4_0 / Q4_1 / Q6_K -> CWENR sidecar.
 
-v4 (default): v3 solo + interleaved dual-mat pairs
-  pairs: ffn_gate+ffn_up, attn_k+attn_v (same shape)
-  per pair row/block: qsA[16]|qsB[16], scA[f16]|scB[f16]
-  one sequential DRAM stream for dual-mat gemv.
+v5 (default): forward-pass execution-order layout, 4 KiB page alignment, plus:
+  - Q4_0 pairs (ffn_gate+ffn_up, attn_k+attn_v): interleaved (qsA|qsB), (scA|scB)
+  - Q4_0 solo (ne1 % 4 == 0): 4-row cache-line-packed Q4_0R4 (64B qs + 8B f16 sc)
+  - Q4_1 (ffn_down, ne1 % 4 == 0): 4-row cache-line-packed Q4_1R4 (64B qs + 16B f16 dm)
+  - Q6_K (output.weight): pre-unpacked uint8 qs[256] (0..63) + 20B {i8 scales[16], f16 d, pad}
 
-v3: split qs[16*nb*ne1] + f16 scales[nb*ne1] per tensor
+v4: v3 solo + interleaved dual-mat Q4_0 pairs
+v3: split qs[16*nb*ne1] + f16 scales[nb*ne1] per Q4_0 tensor
 v2: packed 20B {qs[16], f32 d}
 
   magic[8]     = b"CWENR001"
-  version u32  = 4
+  version u32  = 2 | 3 | 4 | 5
   n_tensors u32
   data_base u64
   stamp u64    = tag u32 (b"CWEN") | src_pages u32; src_pages = ceil(gguf_bytes/4096).
-                 run.c drops a stamped sidecar whose source GGUF size no longer
-                 matches, so a replaced GGUF can never serve stale weights.
-                 All zeros = legacy untagged sidecar (trusted as before).
-  directory: n × 128 B
-    name[96], ne0, ne1, qs_off, sc_off, flags u32, pad u32
-    flags: 0=solo, 1=interleaved A (primary), 2=interleaved B (partner, same offs)
+  directory: n x 128 B
+    name[96], ne0 i32, ne1 i32, qs_off u64, sc_off u64, flags u32, dtype u32
+    flags: 0=solo Q4_0RS, 1=IL_A Q4_0RSI, 2=IL_B Q4_0RSI,
+           3=Q4_0R4 (4-row packed), 4=Q4_1R4 (4-row packed), 5=Q6_KRS (pre-unpacked)
 
 Usage:
   .venv/bin/python tools/repack_q4.py model/Qwen3.8-27B-Q4_0.gguf
-  .venv/bin/python tools/repack_q4.py model/Qwen3.8-27B-Q4_0.gguf --sidecar-version 3
+  .venv/bin/python tools/repack_q4.py model/Qwen3.8-27B-Q4_0.gguf --sidecar-version 4
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import struct
 import sys
 from pathlib import Path
 
 import numpy as np
 
-from gguf_util import GGUF, QK4, T_Q4_0
+from gguf_util import GGUF, QK4, QK_K, T_Q4_0, T_Q4_1, T_Q6_K
 
 MAGIC = b"CWENR001"
 ENT_SIZE = 128
 F_SOLO = 0
 F_IL_A = 1
 F_IL_B = 2
+F_PACK4 = 3
+F_Q41_PACK4 = 4
+F_Q6K_SPLIT = 5
 STAMP_TAG = 0x4E455743  # b"CWEN"; pairs with CWENR_STAMP_TAG in run.c
 
 # (primary_suffix, partner_suffix): primary written first as IL_A
@@ -50,6 +54,38 @@ PAIR_SUFFIXES = (
     ("ffn_gate.weight", "ffn_up.weight"),
     ("attn_k.weight", "attn_v.weight"),
 )
+
+# Execution-order priority inside each transformer layer for sequential streaming.
+_LAYER_ORDER = (
+    "attn_qkv.weight",
+    "attn_gate.weight",
+    "ssm_alpha.weight",
+    "ssm_beta.weight",
+    "ssm_out.weight",
+    "attn_q.weight",
+    "attn_k.weight",
+    "attn_v.weight",
+    "attn_output.weight",
+    "ffn_gate.weight",
+    "ffn_up.weight",
+    "ffn_down.weight",
+)
+_BLK_RE = re.compile(r"^blk\.(\d+)\.(.+)$")
+
+
+def exec_sort_key(item: tuple[str, object]) -> tuple[int, int, int, str]:
+    name = item[0]
+    if name == "token_embd.weight":
+        return (0, 0, 0, name)
+    m = _BLK_RE.match(name)
+    if m:
+        layer = int(m.group(1))
+        suf = m.group(2)
+        sub = _LAYER_ORDER.index(suf) if suf in _LAYER_ORDER else len(_LAYER_ORDER)
+        return (1, layer, sub, name)
+    if name == "output.weight":
+        return (3, 0, 0, name)
+    return (2, 0, 0, name)
 
 
 def align_up(n: int, a: int) -> int:
@@ -86,7 +122,6 @@ def pack_v4_pair(raw_a: memoryview, raw_b: memoryview, ne0: int, ne1: int) -> tu
     nb = ne0 // QK4
     sa = np.frombuffer(raw_a, dtype=np.uint8).reshape(ne1, nb, 18)
     sb = np.frombuffer(raw_b, dtype=np.uint8).reshape(ne1, nb, 18)
-    # qs: (ne1, nb, 2, 16) then flatten
     qs = np.empty((ne1, nb, 2, 16), dtype=np.uint8)
     qs[:, :, 0, :] = sa[:, :, 2:18]
     qs[:, :, 1, :] = sb[:, :, 2:18]
@@ -96,67 +131,109 @@ def pack_v4_pair(raw_a: memoryview, raw_b: memoryview, ne0: int, ne1: int) -> tu
     return qs.reshape(-1).tobytes(), sc.reshape(-1).tobytes()
 
 
+def pack_v5_q40_pack4(raw: memoryview, ne0: int, ne1: int) -> tuple[bytes, bytes]:
+    """4-row single-stream inline Q4_0: [ne1/4][nb] of 72B {f16 d[4], u8 qs[64]}."""
+    nb = ne0 // QK4
+    src = np.frombuffer(raw, dtype=np.uint8).reshape(ne1 // 4, 4, nb, 18)
+    out = np.empty((ne1 // 4, nb, 72), dtype=np.uint8)
+    out[:, :, 0:8] = src[:, :, :, 0:2].transpose(0, 2, 1, 3).reshape(ne1 // 4, nb, 8)
+    out[:, :, 8:72] = src[:, :, :, 2:18].transpose(0, 2, 1, 3).reshape(ne1 // 4, nb, 64)
+    return out.reshape(-1).tobytes(), b""
+
+
+def pack_v5_q41_pack4(raw: memoryview, ne0: int, ne1: int) -> tuple[bytes, bytes]:
+    """4-row single-stream inline Q4_1: [ne1/4][nb] of 80B {f16 dm[8], u8 qs[64]}."""
+    nb = ne0 // QK4
+    src = np.frombuffer(raw, dtype=np.uint8).reshape(ne1 // 4, 4, nb, 20)
+    out = np.empty((ne1 // 4, nb, 80), dtype=np.uint8)
+    out[:, :, 0:16] = src[:, :, :, 0:4].transpose(0, 2, 1, 3).reshape(ne1 // 4, nb, 16)
+    out[:, :, 16:80] = src[:, :, :, 4:20].transpose(0, 2, 1, 3).reshape(ne1 // 4, nb, 64)
+    return out.reshape(-1).tobytes(), b""
+
+
+def pack_v5_q6k_split(raw: memoryview, ne0: int, ne1: int) -> tuple[bytes, bytes]:
+    """Pre-unpack Q6_K ql+qh into linear uint8 qs[ne1][nbk][256] (0..63) + 20B sc sidecar."""
+    nbk = ne0 // QK_K
+    src = np.frombuffer(raw, dtype=np.uint8).reshape(ne1 * nbk, 210)
+    ql = src[:, 0:128]
+    qh = src[:, 128:192]
+    scales = src[:, 192:208]
+    d = src[:, 208:210]
+
+    qs = np.empty((ne1 * nbk, 256), dtype=np.uint8)
+    for half in (0, 1):
+        qlh = ql[:, half * 64 : (half + 1) * 64]
+        qhh = qh[:, half * 32 : (half + 1) * 32]
+        base = half * 128
+        qs[:, base + 0 : base + 32] = (qlh[:, 0:32] & 0x0F) | (((qhh >> 0) & 3) << 4)
+        qs[:, base + 32 : base + 64] = (qlh[:, 32:64] & 0x0F) | (((qhh >> 2) & 3) << 4)
+        qs[:, base + 64 : base + 96] = (qlh[:, 0:32] >> 4) | (((qhh >> 4) & 3) << 4)
+        qs[:, base + 96 : base + 128] = (qlh[:, 32:64] >> 4) | (((qhh >> 6) & 3) << 4)
+
+    sc = np.zeros((ne1 * nbk, 20), dtype=np.uint8)
+    sc[:, 0:16] = scales
+    sc[:, 16:18] = d
+    return qs.reshape(-1).tobytes(), sc.reshape(-1).tobytes()
+
+
 def partner_name(name: str, a_suf: str, b_suf: str) -> str | None:
     if not name.endswith(a_suf):
         return None
     return name[: -len(a_suf)] + b_suf
 
 
-def build_plan(q4: list, ver: int) -> list[dict]:
-    """Return ordered list of write plans (solo or pair)."""
-    by_name = dict(q4)
+def build_plan(tensors: list, ver: int) -> list[dict]:
+    """Return ordered list of write plans."""
+    by_name = dict(tensors)
     used: set[str] = set()
     plans: list[dict] = []
 
-    if ver == 4:
-        for name, t in q4:
+    if ver >= 4:
+        for name, t in tensors:
             if name in used:
                 continue
-            paired = False
-            for a_suf, b_suf in PAIR_SUFFIXES:
-                pn = partner_name(name, a_suf, b_suf)
-                if pn is None or pn not in by_name:
+            if t.typ == T_Q4_0:
+                paired = False
+                for a_suf, b_suf in PAIR_SUFFIXES:
+                    pn = partner_name(name, a_suf, b_suf)
+                    if pn is None or pn not in by_name or by_name[pn].typ != T_Q4_0:
+                        continue
+                    ta, tb = t, by_name[pn]
+                    if ta.ne0 != tb.ne0 or ta.ne1 != tb.ne1 or (ta.ne0 % QK4):
+                        break
+                    plans.append(
+                        {"kind": "pair", "a": name, "b": pn, "ta": ta, "tb": tb, "ne0": ta.ne0, "ne1": ta.ne1}
+                    )
+                    used.add(name)
+                    used.add(pn)
+                    paired = True
+                    break
+                if paired:
                     continue
-                ta, tb = t, by_name[pn]
-                if ta.ne0 != tb.ne0 or ta.ne1 != tb.ne1:
-                    print(f"  pair shape mismatch {name} vs {pn}", flush=True)
-                    break
-                if ta.ne0 % QK4:
-                    break
-                plans.append(
-                    {
-                        "kind": "pair",
-                        "a": name,
-                        "b": pn,
-                        "ta": ta,
-                        "tb": tb,
-                        "ne0": ta.ne0,
-                        "ne1": ta.ne1,
-                    }
-                )
+                if t.ne0 % QK4:
+                    continue
+                kind = "q40_pack4" if (ver >= 5 and (t.ne1 % 4) == 0) else "solo"
+                plans.append({"kind": kind, "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
                 used.add(name)
-                used.add(pn)
-                paired = True
-                break
-            if paired:
-                continue
-            if t.ne0 % QK4:
-                print(f"  skip {name}: ne0={t.ne0}", flush=True)
-                continue
-            plans.append({"kind": "solo", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
-            used.add(name)
+            elif ver >= 5 and t.typ == T_Q4_1:
+                if (t.ne0 % QK4) == 0 and (t.ne1 % 4) == 0:
+                    plans.append({"kind": "q41_pack4", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
+                    used.add(name)
+            elif ver >= 5 and t.typ == T_Q6_K:
+                if (t.ne0 % QK_K) == 0:
+                    plans.append({"kind": "q6k_split", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
+                    used.add(name)
     else:
-        for name, t in q4:
-            if t.ne0 % QK4:
-                print(f"  skip {name}: ne0={t.ne0}", flush=True)
+        for name, t in tensors:
+            if t.typ != T_Q4_0 or (t.ne0 % QK4):
                 continue
             plans.append({"kind": "solo", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
     return plans
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Offline Q4_0 → CWENR")
-    ap.add_argument("gguf", type=Path, help="source GGUF with Q4_0 tensors")
+    ap = argparse.ArgumentParser(description="Offline GGUF -> CWENR sidecar")
+    ap.add_argument("gguf", type=Path, help="source GGUF")
     ap.add_argument(
         "-o",
         "--out",
@@ -167,9 +244,9 @@ def main() -> int:
     ap.add_argument(
         "--sidecar-version",
         type=int,
-        choices=(2, 3, 4),
-        default=4,
-        help="CWENR sidecar format version to write",
+        choices=(2, 3, 4, 5),
+        default=5,
+        help="CWENR sidecar format version to write (default: 5)",
     )
     ap.add_argument("--dry-run", action="store_true", help="print the layout plan, write nothing")
     args = ap.parse_args()
@@ -181,64 +258,93 @@ def main() -> int:
         return 1
     out = args.out or default_out(args.gguf)
     ver = args.sidecar_version
+    align = 4096 if ver >= 5 else 64
 
-    print(f"open {args.gguf}  → CWENR v{ver}", flush=True)
+    print(f"open {args.gguf}  -> CWENR v{ver}", flush=True)
     g = GGUF.open(args.gguf)
-    q4 = sorted(
-        [(n, t) for n, t in g.tensors.items() if t.typ == T_Q4_0],
-        key=lambda x: x[0],
-    )
-    print(f"Q4_0 tensors: {len(q4)}", flush=True)
-    plans = build_plan(q4, ver)
-    npairs = sum(1 for p in plans if p["kind"] == "pair")
-    nsolo = sum(1 for p in plans if p["kind"] == "solo")
-    print(f"plans: {len(plans)}  pairs={npairs} solo={nsolo}", flush=True)
+    want_types = (T_Q4_0, T_Q4_1, T_Q6_K) if ver >= 5 else (T_Q4_0,)
+    cand = [(n, t) for n, t in g.tensors.items() if t.typ in want_types]
+    cand.sort(key=exec_sort_key if ver >= 5 else (lambda x: x[0]))
+    print(f"repackable tensors: {len(cand)}", flush=True)
+    plans = build_plan(cand, ver)
+    counts: dict[str, int] = {}
+    for p in plans:
+        counts[p["kind"]] = counts.get(p["kind"], 0) + 1
+    print(f"plans: {len(plans)}  {counts}", flush=True)
 
-    # directory entries + payload layout
-    # each entry: (name, ne0, ne1, qs_off, sc_off, flags, plan_ref, is_b)
     entries: list[tuple] = []
     off = 0
     total = 0
     for pl in plans:
+        kind = pl["kind"]
         ne0, ne1 = pl["ne0"], pl["ne1"]
-        nblk = (ne0 // QK4) * ne1
         if ver == 2:
+            nblk = (ne0 // QK4) * ne1
             nbytes = nblk * 20
             off = align_up(off, 64)
-            entries.append((pl["name"], ne0, ne1, off, nbytes, F_SOLO, pl, False, nbytes, 0))
+            entries.append((pl["name"], ne0, ne1, off, nbytes, F_SOLO, T_Q4_0, pl, False, nbytes, 0))
             off += nbytes
             total += nbytes
             continue
-        if pl["kind"] == "pair" and ver == 4:
-            qs_nb, sc_nb = nblk * 32, nblk * 4  # interleaved
-            off = align_up(off, 64)
+        if kind == "pair":
+            nblk = (ne0 // QK4) * ne1
+            qs_nb, sc_nb = nblk * 32, nblk * 4
+            off = align_up(off, align)
             qs_off = off
             off += qs_nb
             off = align_up(off, 64)
             sc_off = off
             off += sc_nb
-            entries.append((pl["a"], ne0, ne1, qs_off, sc_off, F_IL_A, pl, False, qs_nb, sc_nb))
-            entries.append((pl["b"], ne0, ne1, qs_off, sc_off, F_IL_B, pl, True, qs_nb, sc_nb))
+            entries.append((pl["a"], ne0, ne1, qs_off, sc_off, F_IL_A, T_Q4_0, pl, False, qs_nb, sc_nb))
+            entries.append((pl["b"], ne0, ne1, qs_off, sc_off, F_IL_B, T_Q4_0, pl, True, qs_nb, sc_nb))
+            total += qs_nb + sc_nb
+        elif kind == "q40_pack4":
+            nblk = (ne0 // QK4) * ne1
+            qs_nb, sc_nb = nblk * 18, 0
+            off = align_up(off, align)
+            qs_off = off
+            off += qs_nb
+            entries.append((pl["name"], ne0, ne1, qs_off, 0, F_PACK4, T_Q4_0, pl, False, qs_nb, sc_nb))
+            total += qs_nb
+        elif kind == "q41_pack4":
+            nblk = (ne0 // QK4) * ne1
+            qs_nb, sc_nb = nblk * 20, 0
+            off = align_up(off, align)
+            qs_off = off
+            off += qs_nb
+            entries.append((pl["name"], ne0, ne1, qs_off, 0, F_Q41_PACK4, T_Q4_1, pl, False, qs_nb, sc_nb))
+            total += qs_nb
+        elif kind == "q6k_split":
+            nbk = (ne0 // QK_K) * ne1
+            qs_nb, sc_nb = nbk * 256, nbk * 20
+            off = align_up(off, align)
+            qs_off = off
+            off += qs_nb
+            off = align_up(off, 64)
+            sc_off = off
+            off += sc_nb
+            entries.append((pl["name"], ne0, ne1, qs_off, sc_off, F_Q6K_SPLIT, T_Q6_K, pl, False, qs_nb, sc_nb))
             total += qs_nb + sc_nb
         else:
+            nblk = (ne0 // QK4) * ne1
             qs_nb, sc_nb = nblk * 16, nblk * 2
-            off = align_up(off, 64)
+            off = align_up(off, align)
             qs_off = off
             off += qs_nb
             off = align_up(off, 64)
             sc_off = off
             off += sc_nb
-            nm = pl["name"] if pl["kind"] == "solo" else pl["a"]
-            entries.append((nm, ne0, ne1, qs_off, sc_off, F_SOLO, pl, False, qs_nb, sc_nb))
+            nm = pl["name"] if kind == "solo" else pl["a"]
+            entries.append((nm, ne0, ne1, qs_off, sc_off, F_SOLO, T_Q4_0, pl, False, qs_nb, sc_nb))
             total += qs_nb + sc_nb
 
-    print(f"payload ≈ {total / (1024**3):.2f} GiB  → {out}", flush=True)
+    print(f"payload ~= {total / (1024**3):.2f} GiB  -> {out}", flush=True)
     if args.dry_run:
         return 0
 
     header_size = 32
     dir_bytes = len(entries) * ENT_SIZE
-    data_base = align_up(header_size + dir_bytes, 64)
+    data_base = align_up(header_size + dir_bytes, align)
     src_pages = (args.gguf.stat().st_size + 4095) // 4096
     tmp = out.with_suffix(out.suffix + ".tmp")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -249,7 +355,7 @@ def main() -> int:
             f.write(struct.pack("<IIQ", ver, len(entries), data_base))
             f.write(struct.pack("<II", STAMP_TAG, src_pages))
             for ent in entries:
-                name, ne0, ne1, a, b, flags = ent[:6]
+                name, ne0, ne1, a, b, flags, dtype = ent[:7]
                 nb = name.encode("utf-8")
                 if len(nb) >= 96:
                     raise ValueError(name)
@@ -258,14 +364,14 @@ def main() -> int:
                 if ver == 2:
                     struct.pack_into("<iiQQII", rec, 96, ne0, ne1, a, b, 0, 0)
                 else:
-                    struct.pack_into("<iiQQII", rec, 96, ne0, ne1, a, b, flags, 0)
+                    struct.pack_into("<iiQQII", rec, 96, ne0, ne1, a, b, flags, dtype if ver >= 5 else 0)
                 f.write(rec)
             pad = data_base - f.tell()
             if pad:
                 f.write(b"\0" * pad)
 
             for i, ent in enumerate(entries):
-                name, ne0, ne1, a, b, flags, pl, _is_b, qs_nb, sc_nb = ent
+                name, ne0, ne1, a, b, flags, _dtype, pl, _is_b, qs_nb, sc_nb = ent
                 if ver == 2:
                     target = data_base + a
                     if f.tell() < target:
@@ -274,15 +380,23 @@ def main() -> int:
                     assert len(blob) == b
                     f.write(blob)
                 elif flags == F_IL_B:
-                    pass  # payload already written by IL_A
+                    pass
                 else:
                     if flags == F_IL_A:
                         qs, sc = pack_v4_pair(pl["ta"].data, pl["tb"].data, ne0, ne1)
+                    elif flags == F_PACK4:
+                        qs, sc = pack_v5_q40_pack4(pl["t"].data, ne0, ne1)
+                    elif flags == F_Q41_PACK4:
+                        qs, sc = pack_v5_q41_pack4(pl["t"].data, ne0, ne1)
+                    elif flags == F_Q6K_SPLIT:
+                        qs, sc = pack_v5_q6k_split(pl["t"].data, ne0, ne1)
                     else:
                         t = pl["t"] if pl["kind"] == "solo" else pl["ta"]
                         qs, sc = pack_v3_tensor(t.data, ne0, ne1)
                     assert len(qs) == qs_nb and len(sc) == sc_nb
                     for blob, doff in ((qs, a), (sc, b)):
+                        if not blob:
+                            continue
                         target = data_base + doff
                         if f.tell() < target:
                             f.write(b"\0" * (target - f.tell()))
@@ -293,13 +407,11 @@ def main() -> int:
             os.fsync(f.fileno())
         os.replace(tmp, out)
     except BaseException:
-        # A failed repack must not strand a multi-GiB .cwenr.tmp next to the
-        # real sidecar: disk-full, Ctrl-C, and bad payloads all land here.
         tmp.unlink(missing_ok=True)
         raise
     print(
         f"done {out}  {out.stat().st_size / (1024**3):.2f} GiB"
-        f"  n={len(entries)} v{ver} pairs={npairs}",
+        f"  n={len(entries)} v{ver} {counts}",
         flush=True,
     )
     return 0

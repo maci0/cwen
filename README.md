@@ -60,21 +60,21 @@ make                # AVX2 build; add AVX512=1 on Zen 4/5
 ./run model/Qwen3.8-27B-Q4_0.gguf prompt.ids 64
 ```
 
-### CWENR weight sidecar
+### CWENR v5 weight sidecar
 
-The GGUF stores per-block scales inline; the **CWENR sidecar** repacks Q4_0
-offline into layouts the kernels like: pure-nibble streams with a separate
-f16 scale channel (`RS`), and gate/up + k/v matrices interleaved so one pass
-produces two outputs per weight stream (`RSI`).
+The GGUF stores per-block scales inline in arbitrary tensor order; the **CWENR v5 sidecar** repacks `Q4_0`, `Q4_1`, and `Q6_K` offline in **forward-pass execution order** with **4 KiB page alignment** (`MADV_SEQUENTIAL` streaming):
+- **Interleaved dual-mat pairs (`Q4_0RSI`)**: `ffn_gate+ffn_up` and `attn_k+attn_v` interleaved so one sweep produces two outputs.
+- **Single-stream inline 4-row tiles (`Q4_0R4` 72 B, `Q4_1R4` 80 B)**: 0% size overhead vs GGUF, turning 4 concurrent row streams into 1 sequential hardware-prefetched stream (**1.38x** faster on `Q4_0` INT8 / **1.58x** vs v4; **1.35x** faster on 64-layer `ffn_down` `Q4_1` INT8).
+- **Pre-unpacked `Q6_KRS` (`output.weight`)**: unpacks 6-bit `ql`+`qh` offline into linear `uint8` (`0..63`) + 20 B scales (**1.57x** faster on exact FP32, **1.49x** faster on `INT8` with `0.00e+00` bit-exact error).
 
 ```bash
-make repack        # -> model/<name>.cwenr next to the GGUF (auto-mmap)
+make repack        # -> model/<name>.cwenr (CWENR v5, auto-mmap)
 ```
 
 Same tokens, same API - detection is automatic, `CWEN_REPACK=FILE` overrides,
-and a missing sidecar falls back to plain GGUF. Measured same-window A/B on
-this box: decode ~x1.06 (2.06 vs 1.94 tok/s), ready-to-serve 0.7 s vs 3.6 s,
-resident RAM ~12.7 GiB vs 15+ (GGUF pages dropped after rebind).
+and a missing sidecar falls back to plain GGUF. Combine with `CWEN_DYNAMIC_INT8=1`
+(Unsloth Dynamic-inspired sensitivity-aware INT8: fast `Q8_0` on `Q4_0`/`Q4_1`
+while keeping `Q5_K` `ssm_out` and `Q6_K` `output.weight` exact FP32).
 
 ### Speculative decoding
 
@@ -132,6 +132,10 @@ Acceptance is precision-sensitive: drafter weights want **Q8_0 or better**
 | 1,048,576 (1M YaRN 4x) | `CWEN_KV_Q8=1` (sink4) | 16,341 ms | 34.0 GiB | 1.20x faster, -93.8% KV RAM |
 | 1,048,576 (1M YaRN 4x) | `CWEN_KV_BUDGET=4096` (DeltaS) | **55.3 ms** | **0.13 GiB** | **354x faster**, **117.2 MiB** total 27B RSS w/ `STREAM+DAMP` |
 
+<div align="center">
+<img src="docs/assets/v0100_cwenr_v5.svg" width="820" />
+</div>
+<br/>
 <div align="center">
 <img src="docs/assets/v090_long_ctx_256k_1m.svg" width="820" />
 </div>

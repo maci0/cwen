@@ -121,7 +121,7 @@
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="./visual-walkthrough/">Open Fullscreen 3D Walkthrough (Three.js)</a>
-        <a class="btn btn-secondary" href="https://github.com/maci0/cwen/releases">Releases (v0.9.0)</a>
+        <a class="btn btn-secondary" href="https://github.com/maci0/cwen/releases">Releases (v0.10.0)</a>
         <a class="btn btn-secondary" href="https://github.com/maci0/cwen/blob/main/docs/DESIGN.md">Architecture Docs</a>
       </div>
     </section>
@@ -136,8 +136,8 @@
         <div class="stat-lbl">Full 27B Peak RSS: 1,969 MiB -> 117.2 MiB via <code>CWEN_STREAM=1</code> + <code>CWEN_SREC_DAMP=1</code></div>
       </div>
       <div class="stat">
-        <div class="stat-num green">-84.7% Ir</div>
-        <div class="stat-lbl">Valgrind Callgrind instructions: 389.6M -> 59.5M (6.54x fewer CPU instructions)</div>
+        <div class="stat-num green">1.57x v5</div>
+        <div class="stat-lbl">CWENR v5 sidecar: <code>Q6_KRS</code> 1.57x FP32 / 1.49x INT8, <code>Q4_0R4</code> 1.38x, <code>Q4_1R4</code> 1.35x</div>
       </div>
       <div class="stat">
         <div class="stat-num amber">1M YaRN</div>
@@ -156,11 +156,15 @@
     </section>
 
     <section id="benchmarks">
-      <h2>Measured Benchmarks (v0.1.0 to v0.9.0)</h2>
+      <h2>Measured Benchmarks (v0.1.0 to v0.10.0)</h2>
       <p class="section-sub">
         All benchmarks measured at full 27B geometry (64 layers, 48 GDN + 16 Full Attn, AVX2+FMA+F16C) with bit-exact token verification.
       </p>
       <div class="chart-grid">
+        <div class="chart-card wide">
+          <h3>CWENR v5 vs CWENR v4 vs GGUF: GEMV Latency (Q4_0R4, Q4_1R4, Q6_KRS)</h3>
+          <img src="assets/v0100_cwenr_v5.svg" alt="CWENR v5 vs v4 vs GGUF GEMV latency" />
+        </div>
         <div class="chart-card wide">
           <h3>Long-Context Scaling: 4K to 262,144 (Native) &amp; 1,048,576 (YaRN 4x)</h3>
           <img src="assets/v090_long_ctx_256k_1m.svg" alt="Long-context scaling 4K to 256K native and 1M YaRN" />
