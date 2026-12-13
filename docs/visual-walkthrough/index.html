@@ -1,0 +1,2351 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>cwen 3D Visual Walkthrough: Inside a Pure-C 27B LLM Engine</title>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<style>
+  :root {
+    --bg: #070a10;
+    --bg-grad: radial-gradient(circle at 50% 35%, #111827 0%, #070a10 75%);
+    --panel: rgba(13, 18, 29, 0.88);
+    --panel-solid: #0d121d;
+    --card: rgba(20, 28, 44, 0.82);
+    --border: rgba(148, 163, 184, 0.16);
+    --border-strong: rgba(56, 189, 248, 0.42);
+    --text: #e2e8f0;
+    --text-dim: #94a3b8;
+    --text-muted: #64748b;
+    --cyan: #38bdf8;
+    --amber: #f59e0b;
+    --emerald: #10b981;
+    --violet: #a78bfa;
+    --rose: #f43f5e;
+    --code-bg: rgba(15, 23, 42, 0.9);
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    --topbar-h: 54px;
+    --sidebar-w: 268px;
+    --drawer-w: 390px;
+  }
+
+  [data-theme="light"] {
+    --bg: #eef2f6;
+    --bg-grad: radial-gradient(circle at 50% 35%, #ffffff 0%, #e2e8f0 80%);
+    --panel: rgba(255, 255, 255, 0.92);
+    --panel-solid: #ffffff;
+    --card: rgba(241, 245, 249, 0.92);
+    --border: rgba(15, 23, 42, 0.12);
+    --border-strong: rgba(2, 132, 199, 0.45);
+    --text: #0f172a;
+    --text-dim: #475569;
+    --text-muted: #64748b;
+    --cyan: #0284c7;
+    --amber: #d97706;
+    --emerald: #059669;
+    --violet: #7c3aed;
+    --rose: #e11d48;
+    --code-bg: rgba(226, 232, 240, 0.85);
+    --shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Top Navigation Bar */
+  .topbar {
+    position: fixed; top: 0; left: 0; right: 0; height: var(--topbar-h);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 14px; gap: 10px;
+    background: var(--panel); backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--border);
+    z-index: 40;
+  }
+  .brand {
+    display: flex; align-items: center; gap: 10px; min-width: 0;
+  }
+  .brand-logo {
+    width: 28px; height: 28px; border-radius: 7px;
+    background: linear-gradient(135deg, #38bdf8, #a78bfa);
+    display: grid; place-items: center; font-weight: 800; font-size: 14px;
+    color: #070a10; flex-shrink: 0; letter-spacing: -0.5px;
+  }
+  .brand-title {
+    font-weight: 700; font-size: 14px; letter-spacing: -0.01em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .brand-badge {
+    font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
+    background: rgba(56, 189, 248, 0.14); color: var(--cyan);
+    border: 1px solid rgba(56, 189, 248, 0.28); white-space: nowrap;
+  }
+  .top-controls {
+    display: flex; align-items: center; gap: 6px; flex-shrink: 0;
+  }
+  .btn {
+    appearance: none; border: 1px solid var(--border);
+    background: var(--card); color: var(--text);
+    padding: 6px 10px; border-radius: 7px; font-size: 12px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    transition: border-color 0.15s, background 0.15s, transform 0.1s;
+    white-space: nowrap;
+  }
+  .btn:hover { border-color: var(--border-strong); }
+  .btn:active { transform: translateY(1px); }
+  .btn-primary {
+    background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.45);
+    color: var(--cyan);
+  }
+  .chapter-counter {
+    font-size: 12px; font-weight: 700; color: var(--text-dim);
+    padding: 0 6px; font-variant-numeric: tabular-nums;
+  }
+
+  /* Main Layout Shell */
+  .workspace {
+    position: fixed; top: var(--topbar-h); left: 0; right: 0; bottom: 0;
+    display: flex; overflow: hidden;
+  }
+
+  /* Left Chapter Sidebar */
+  .sidebar {
+    width: var(--sidebar-w); flex-shrink: 0;
+    background: var(--panel); backdrop-filter: blur(14px);
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    overflow: hidden; z-index: 30;
+    transition: transform 0.22s ease, width 0.22s ease;
+  }
+  .sidebar.collapsed { width: 0; border-right: none; }
+  .sidebar-header {
+    padding: 12px 14px 10px; border-bottom: 1px solid var(--border);
+    font-size: 11px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--text-muted);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .chapter-list {
+    flex: 1; overflow-y: auto; padding: 8px;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .chapter-item {
+    width: 100%; text-align: left; border: 1px solid transparent;
+    background: transparent; color: var(--text-dim);
+    padding: 9px 10px; border-radius: 8px; cursor: pointer;
+    display: flex; align-items: flex-start; gap: 9px;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .chapter-item:hover {
+    background: var(--card); color: var(--text);
+  }
+  .chapter-item.active {
+    background: rgba(56, 189, 248, 0.12);
+    border-color: rgba(56, 189, 248, 0.38);
+    color: var(--text);
+  }
+  .ch-num {
+    width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0;
+    font-size: 11px; font-weight: 700; display: grid; place-items: center;
+    background: var(--card); border: 1px solid var(--border);
+    color: var(--text-dim); margin-top: 1px;
+  }
+  .chapter-item.active .ch-num {
+    background: var(--cyan); color: #070a10; border-color: transparent;
+  }
+  .ch-meta { min-width: 0; flex: 1; }
+  .ch-name {
+    font-size: 12.5px; font-weight: 600; line-height: 1.3;
+    display: block;
+  }
+  .ch-sub {
+    font-size: 10.5px; color: var(--text-muted); display: block; margin-top: 2px;
+  }
+
+  /* 3D Viewport */
+  .stage-wrap {
+    flex: 1; position: relative; min-width: 0;
+    background: var(--bg-grad); overflow: hidden;
+  }
+  #canvas-container {
+    width: 100%; height: 100%; position: relative; cursor: grab;
+  }
+  #canvas-container:active { cursor: grabbing; }
+  #canvas-container canvas {
+    display: block; width: 100%; height: 100%;
+  }
+
+  /* Floating 3D Labels Layer */
+  #labels-layer {
+    position: absolute; inset: 0; pointer-events: none; overflow: hidden;
+  }
+  .scene-label {
+    position: absolute; transform: translate(-50%, -50%);
+    padding: 3px 8px; border-radius: 6px;
+    background: rgba(7, 10, 16, 0.78); backdrop-filter: blur(6px);
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    color: #f8fafc; font-size: 11px; font-weight: 600;
+    white-space: nowrap; letter-spacing: 0.01em;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+    transition: opacity 0.15s;
+  }
+  [data-theme="light"] .scene-label {
+    background: rgba(255, 255, 255, 0.88); color: #0f172a;
+    border-color: rgba(15, 23, 42, 0.18);
+  }
+
+  /* Telemetry HUD Pill */
+  .hud-telemetry {
+    position: absolute; top: 14px; left: 14px;
+    display: flex; flex-wrap: wrap; gap: 8px;
+    pointer-events: none; max-width: calc(100% - 28px);
+  }
+  .tele-pill {
+    background: var(--panel); backdrop-filter: blur(12px);
+    border: 1px solid var(--border); border-radius: 9px;
+    padding: 7px 11px; box-shadow: var(--shadow);
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .tele-label {
+    font-size: 10px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.06em; color: var(--text-muted);
+  }
+  .tele-val {
+    font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums;
+    color: var(--cyan);
+  }
+  .tele-val.emerald { color: var(--emerald); }
+  .tele-val.amber { color: var(--amber); }
+  .tele-val.violet { color: var(--violet); }
+  .tele-val.rose { color: var(--rose); }
+
+  /* Viewport Hint Bar */
+  .hud-hint {
+    position: absolute; bottom: 12px; left: 14px;
+    background: var(--panel); backdrop-filter: blur(10px);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 5px 10px; font-size: 11px; color: var(--text-dim);
+    pointer-events: none;
+  }
+  .hud-hint kbd {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: var(--code-bg); padding: 1px 5px; border-radius: 4px;
+    border: 1px solid var(--border); font-size: 10px; color: var(--text);
+  }
+
+  /* Right Explanation Drawer */
+  .drawer {
+    width: var(--drawer-w); flex-shrink: 0;
+    background: var(--panel); backdrop-filter: blur(14px);
+    border-left: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    overflow: hidden; z-index: 30;
+    transition: width 0.22s ease;
+  }
+  .drawer.collapsed { width: 0; border-left: none; }
+  .drawer-scroll {
+    flex: 1; overflow-y: auto; padding: 16px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .ch-header-row {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .ver-pill {
+    font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+    background: rgba(16, 185, 129, 0.14); color: var(--emerald);
+    border: 1px solid rgba(16, 185, 129, 0.3);
+  }
+  .cat-pill {
+    font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+    background: rgba(167, 139, 250, 0.14); color: var(--violet);
+    border: 1px solid rgba(167, 139, 250, 0.3);
+  }
+  .drawer-title {
+    font-size: 18px; font-weight: 800; line-height: 1.25; letter-spacing: -0.02em;
+    margin-top: 4px;
+  }
+  .drawer-subtitle {
+    font-size: 12.5px; color: var(--text-dim); line-height: 1.45;
+  }
+
+  /* Interactive Controls Box */
+  .ctrl-card {
+    background: var(--card); border: 1px solid var(--border-strong);
+    border-radius: 10px; padding: 12px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .ctrl-title {
+    font-size: 11px; font-weight: 800; text-transform: uppercase;
+    letter-spacing: 0.07em; color: var(--cyan);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .seg-group {
+    display: flex; flex-wrap: wrap; gap: 5px;
+  }
+  .seg-btn {
+    flex: 1; min-width: 80px; border: 1px solid var(--border);
+    background: var(--panel-solid); color: var(--text-dim);
+    padding: 6px 8px; border-radius: 7px; font-size: 11.5px; font-weight: 600;
+    cursor: pointer; transition: all 0.15s; text-align: center;
+  }
+  .seg-btn:hover { color: var(--text); border-color: var(--border-strong); }
+  .seg-btn.active {
+    background: rgba(56, 189, 248, 0.18);
+    border-color: var(--cyan); color: var(--cyan);
+  }
+  .slider-row {
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .slider-head {
+    display: flex; justify-content: space-between; font-size: 12px;
+    font-weight: 600; color: var(--text-dim);
+  }
+  .slider-head span:last-child {
+    color: var(--text); font-variant-numeric: tabular-nums;
+  }
+  input[type="range"] {
+    width: 100%; accent-color: var(--cyan); cursor: pointer;
+  }
+
+  /* Info Sections */
+  .info-section {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 13px;
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .info-heading {
+    font-size: 11px; font-weight: 800; text-transform: uppercase;
+    letter-spacing: 0.07em; display: flex; align-items: center; gap: 6px;
+  }
+  .info-heading.intuition { color: var(--amber); }
+  .info-heading.runc { color: var(--cyan); }
+  .info-heading.fast { color: var(--emerald); }
+  .info-body {
+    font-size: 12.8px; line-height: 1.56; color: var(--text);
+  }
+  .info-body code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px; background: var(--code-bg);
+    padding: 1px 5px; border-radius: 4px; color: var(--cyan);
+    border: 1px solid var(--border);
+  }
+  .metric-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 4px;
+  }
+  .metric-box {
+    background: var(--panel-solid); border: 1px solid var(--border);
+    border-radius: 7px; padding: 7px 9px;
+  }
+  .metric-k {
+    font-size: 10px; font-weight: 700; color: var(--text-muted);
+    text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .metric-v {
+    font-size: 13.5px; font-weight: 800; color: var(--emerald); margin-top: 2px;
+  }
+
+  /* Drawer Footer Nav */
+  .drawer-footer {
+    padding: 10px 14px; border-top: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    background: var(--panel-solid);
+  }
+
+  /* Responsive Mobile */
+  @media (max-width: 1024px) {
+    :root { --sidebar-w: 240px; --drawer-w: 330px; }
+  }
+  @media (max-width: 820px) {
+    .sidebar {
+      position: fixed; top: var(--topbar-h); left: 0; bottom: 0;
+      width: 268px; box-shadow: var(--shadow);
+    }
+    .sidebar.collapsed { transform: translateX(-105%); width: 268px; }
+    .drawer {
+      position: fixed; top: auto; left: 0; right: 0; bottom: 0;
+      width: 100%; height: 46vh; border-left: none;
+      border-top: 1px solid var(--border);
+    }
+    .drawer.collapsed { height: 0; width: 100%; border-top: none; }
+    .hud-hint { display: none; }
+    .brand-badge { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <button class="btn" id="btn-sidebar" title="Toggle Chapters">&#9776;</button>
+    <div class="brand-logo">cw</div>
+    <div class="brand-title">cwen 3D Visual Walkthrough</div>
+    <span class="brand-badge">Qwen3.8-27B | v0.1.0 -> v0.8.0</span>
+  </div>
+  <div class="top-controls">
+    <button class="btn" id="btn-play" title="Play / Pause (Space)">Pause</button>
+    <button class="btn" id="btn-reset" title="Reset 3D Camera">Reset View</button>
+    <button class="btn" id="btn-theme" title="Toggle Dark / Light Theme">Light</button>
+    <button class="btn" id="btn-drawer" title="Toggle Notes Panel">Notes</button>
+    <span class="chapter-counter" id="ch-counter">1 / 12</span>
+    <button class="btn" id="btn-prev" title="Previous Chapter (Left Arrow)">Prev</button>
+    <button class="btn btn-primary" id="btn-next" title="Next Chapter (Right Arrow)">Next</button>
+  </div>
+</header>
+
+<div class="workspace">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      <span>12-Step Engine Tour</span>
+      <span id="render-mode-badge">WebGL 3D</span>
+    </div>
+    <div class="chapter-list" id="chapter-list"></div>
+  </aside>
+
+  <main class="stage-wrap">
+    <div id="canvas-container"></div>
+    <div id="labels-layer"></div>
+    <div class="hud-telemetry" id="hud-telemetry"></div>
+    <div class="hud-hint">
+      <kbd>Drag</kbd> Orbit &middot; <kbd>Scroll</kbd> Zoom &middot; <kbd>&larr;</kbd><kbd>&rarr;</kbd> Chapters &middot; <kbd>Space</kbd> Play/Pause
+    </div>
+  </main>
+
+  <aside class="drawer" id="drawer">
+    <div class="drawer-scroll" id="drawer-scroll"></div>
+    <div class="drawer-footer">
+      <button class="btn" id="btn-prev-foot">&larr; Previous Step</button>
+      <button class="btn btn-primary" id="btn-next-foot">Next Step &rarr;</button>
+    </div>
+  </aside>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* =========================================================================
+     GLOBAL STATE
+     ========================================================================= */
+  const state = {
+    chapter: 0,
+    playing: true,
+    theme: "dark",
+    time: 0,
+    useThree: typeof window.THREE !== "undefined",
+    /* Per-chapter interactive settings */
+    ch1: { bw: 60, filter: "all" },
+    ch2: { mode: "stream" },
+    ch3: { pos: 512, yarn: false },
+    ch4: { kernel: "q8k" },
+    ch5: { maskOn: true, sparsity: 45 },
+    ch6: { prec: "f16" },
+    ch7: { ctx: 8192, splitK: true, sparseV: true },
+    ch8: { mode: "pq4" },
+    ch9: { fused: true },
+    ch10: { mode: "nta" },
+    ch11: { mode: "batch", batch: 8, drafter: "mtp", dspark: true },
+    ch12: { chart: "toks" }
+  };
+
+  /* =========================================================================
+     12 CHAPTER METADATA & NOVICE EXPLANATIONS
+     ========================================================================= */
+  const CHAPTERS = [
+    {
+      id: "tower",
+      short: "27B Hybrid Tower",
+      sub: "48 GDN + 16 Full Attn",
+      version: "v0.1.0 - v0.8.0",
+      category: "Architecture",
+      title: "1. The 27B Hybrid Tower (64 Layers)",
+      subtitle: "How a single token climbs 64 floors of neural math and why memory bandwidth sets the speed limit.",
+      intuition: "Imagine a 64-story office tower where each floor refines your answer before passing it upstairs. In older LLMs, every floor was an expensive Full Attention room that had to re-read the entire conversation history. Qwen3.8-27B is a hybrid: 3 out of every 4 floors (48 cyan floors) are lightweight GatedDeltaNet rooms with a fixed-size notepad, and only every 4th floor (16 amber floors) does Full Attention. To produce ONE word, the CPU must stream ~14.4 GiB of weights from RAM through its math units, so speed follows the roofline law: tok/s = Memory Bandwidth / Bytes per Token.",
+      runc: "Constants in <code>run.c</code>: <code>L = 64</code>, <code>L_LIN = 48</code>, <code>L_FULL = 16</code> (<code>FULL_INT = 4</code>), hidden width <code>H = 5120</code>, MLP width <code>I = 17408</code>, vocab <code>V = 248320</code>. Each token loops <code>layer = 0..63</code> calling <code>layer_lin(l)</code> or <code>layer_full(l)</code>, then projects through <code>lm_head</code> (<code>248,320 x 5,120</code>).",
+      fast: "Replacing 75% of attention layers with O(1)-state GatedDeltaNet cuts KV cache by 4x before any quantization. Every optimization in cwen attacks one of four roofline levers: cut ALU/dequant overhead, shrink bytes moved, share one weight sweep across more tokens, or skip zero/redundant work.",
+      metrics: [
+        { k: "Total Layers", v: "48 GDN + 16 Full" },
+        { k: "Model Footprint", v: "~14.4 GiB (Q4_0)" },
+        { k: "Roofline Law", v: "BW / Bytes_tok" },
+        { k: "Static BSS", v: "1.48 MiB (-95.8%)" }
+      ],
+      controls: [
+        {
+          type: "segmented", label: "Highlight Floors", key: "ch1.filter",
+          options: [
+            { value: "all", label: "All 64" },
+            { value: "gdn", label: "48 GDN (Cyan)" },
+            { value: "full", label: "16 Full (Amber)" }
+          ]
+        },
+        {
+          type: "slider", label: "DRAM Bandwidth (GB/s)", key: "ch1.bw",
+          min: 20, max: 120, step: 5, suffix: " GB/s"
+        }
+      ],
+      telemetry: function () {
+        var bw = state.ch1.bw;
+        var roof = (bw / 14.4).toFixed(2);
+        return [
+          { label: "Layer Ratio", val: "48 GDN : 16 Full", cls: "" },
+          { label: "Bytes / Token", val: "14.4 GiB", cls: "amber" },
+          { label: "B=1 Roofline", val: roof + " tok/s", cls: "emerald" }
+        ];
+      }
+    },
+    {
+      id: "stream",
+      short: "mmap & CWEN_STREAM",
+      sub: "141 MiB Peak RSS",
+      version: "v0.2.0 -> v0.4.0",
+      category: "Memory Streaming",
+      title: "2. Zero-Copy mmap & CWEN_STREAM",
+      subtitle: "Running a 14.4 GiB 27-billion-parameter model inside 141 MiB of RAM by sliding a tiny active window.",
+      intuition: "Normally, loading a 14.4 GiB model copies gigabytes into RAM and leaves old layers sitting there long after they finish. With zero-copy mmap, cwen maps the file straight from disk without copying. When CWEN_STREAM=1 is enabled, cwen treats RAM like a tiny 2-layer conveyor belt: while the CPU computes Layer L, it tells the OS to prefetch Layer L+1 (MADV_WILLNEED) and immediately evict Layer L-1 (MADV_DONTNEED). Even the giant 1.2 GiB output vocabulary matrix (lm_head) is streamed in 4,096-row strips so RAM never spikes.",
+      runc: "<code>mmap(MAP_SHARED)</code> binds GGUF/CWENR directly. Under <code>CWEN_STREAM=1</code>, sub-block streaming calls <code>madvise(..., MADV_WILLNEED)</code> ahead and <code>madvise(..., MADV_DONTNEED)</code> behind every layer matrix, and slices <code>output.weight</code> (<code>248,320</code> rows) into 4k-row strips.",
+      fast: "Peak RSS on the full 27B model drops from 1,969.6 MiB (v0.1.0) down to 141.3 - 144.6 MiB (-92.8%), while running 2.03x faster than v0.1.0 resident (0.434 vs 0.213 tok/s on 2T warm cache).",
+      metrics: [
+        { k: "v0.1.0 Peak RSS", v: "1,969.6 MiB" },
+        { k: "CWEN_STREAM=1", v: "141.3 MiB (-92.8%)" },
+        { k: "lm_head Strips", v: "4,096 rows / strip" },
+        { k: "Stream Speed", v: "2.03x vs v0.1.0" }
+      ],
+      controls: [
+        {
+          type: "segmented", label: "Memory Strategy", key: "ch2.mode",
+          options: [
+            { value: "resident", label: "Resident (1,969 MiB)" },
+            { value: "stream", label: "CWEN_STREAM=1 (141 MiB)" }
+          ]
+        }
+      ],
+      telemetry: function () {
+        var isStream = state.ch2.mode === "stream";
+        return [
+          { label: "Peak RSS", val: isStream ? "141.3 MiB" : "1,969.6 MiB", cls: isStream ? "emerald" : "rose" },
+          { label: "RAM Saved", val: isStream ? "-92.8%" : "0% (Baseline)", cls: isStream ? "emerald" : "amber" },
+          { label: "Eviction Policy", val: isStream ? "Sub-block DONTNEED" : "OS Page Cache", cls: "" }
+        ];
+      }
+    },
+    {
+      id: "norm_rope",
+      short: "Double RMSNorm & mRoPE",
+      sub: "AVX2 double + 3D rotation",
+      version: "v0.1.0 -> v0.8.0",
+      category: "Norm & Position",
+      title: "3. Vectorized Double RMSNorm & Interleaved mRoPE",
+      subtitle: "Keeping activations numerically stable in IEEE-754 double precision and encoding word order via 2D rotations.",
+      intuition: "Before each layer reads the 5,120-number token vector, RMSNorm rescales it so values never explode or vanish. Summing 5,120 squares in 32-bit float loses tiny precision bits, so cwen accumulates in 64-bit double using 4-wide AVX2 vector lanes. Next, to tell Attention where each word sits in the sentence, interleaved mRoPE groups query/key dimensions into 2D pairs (q_2i, q_2i+1) and rotates each pair like clock hands spinning at different speeds (pos * theta_i). Only the first 64 of 256 dims rotate (partial RoPE), and YaRN stretches the clock speeds for 32k long contexts.",
+      runc: "<code>rmsnorm(o, x, w, H=5120)</code> converts 4 floats to 4 doubles per cycle with <code>_mm256_cvtps_pd</code> + <code>_mm256_fmadd_pd</code> (<code>RMS_EPS = 1e-6f</code>). <code>rope_apply(q, n_heads, pos)</code> rotates <code>NROT = 64</code> dims using <code>ROPE_THETA = 1e7f</code> and <code>ROPE_SEC = {11, 11, 10}</code> with optional <code>CWEN_ROPE_YARN</code>.",
+      fast: "Microbenchmarks (1 -> 100B) caught scalar double accumulation dropping rmsnorm from ~8 to ~4.2 GF/s. Vectorizing double FMA in AVX2 recovers ~4x throughput while preserving full IEEE-754 double accuracy.",
+      metrics: [
+        { k: "Norm Width", v: "H = 5,120 (f64 sum)" },
+        { k: "AVX2 Double Gain", v: "~4x vs scalar f64" },
+        { k: "Partial mRoPE", v: "64 / 256 dims" },
+        { k: "RoPE Base", v: "10,000,000 (YaRN)" }
+      ],
+      controls: [
+        {
+          type: "slider", label: "Token Position (pos)", key: "ch3.pos",
+          min: 0, max: 8192, step: 64, suffix: " tok"
+        },
+        {
+          type: "segmented", label: "Long-Context YaRN", key: "ch3.yarn",
+          options: [
+            { value: false, label: "Standard mRoPE" },
+            { value: true, label: "CWEN_ROPE_YARN" }
+          ]
+        }
+      ],
+      telemetry: function () {
+        return [
+          { label: "Token Position", val: "pos = " + state.ch3.pos, cls: "" },
+          { label: "Accumulator", val: "4x f64 AVX2 FMA", cls: "emerald" },
+          { label: "YaRN Scaling", val: state.ch3.yarn ? "Active (32k ctx)" : "Off (Native)", cls: state.ch3.yarn ? "violet" : "amber" }
+        ];
+      }
+    },
+    {
+      id: "gemv",
+      short: "Quantized GEMV Kernel",
+      sub: "Q4/Q5_K/Q6_K/CWENR/Q8_K",
+      version: "v0.2.0 -> v0.5.0",
+      category: "Core Math Kernel",
+      title: "4. Inside the Quantized GEMV Kernel",
+      subtitle: "How cwen unpacks 4-bit to 6-bit weights straight into CPU SIMD lanes and crushes Q6_K by 16.98x.",
+      intuition: "Matrix-vector multiplication (GEMV) is 95% of LLM inference. Weights are stored shrunk down to 4, 5, or 6 bits per number so they fit in RAM. In v0.1.0, unpacking each weight to 32-bit float wasted billions of CPU instructions. In v0.5.0, cwen quantizes the input vector once into Q8_K 256-weight integer superblocks and multiplies packed bytes directly inside integer SIMD instructions (vpmaddubsw / vpdpbusd), needing only ONE float FMA per 256 weights! Offline CWENR v4 sidecars also split scales and interleave paired matrices (gate+up, k+v) so one stream produces two outputs.",
+      runc: "<code>block_q4_0</code> (18 B/32w), <code>block_q4_1</code> (20 B), <code>block_q5_K</code> (176 B/256w), <code>block_q6_K</code> (210 B/256w), <code>T_Q4_0RSI</code> (CWENR v4 interleaved). Under <code>CWEN_FAST_INT8=1</code>, <code>quant_x_q8_k</code> feeds 256-weight integer dot products and 4-row Q4_0/Q4_1 blocking.",
+      fast: "Q6_K lm_head drops from 701.9 ms to 98.2 ms at B=1 and achieves 16.98x speedup at B=16 (10,997 -> 647.8 ms). Q5_K ssm_out drops 22.0 -> 3.76 ms. 4-row INT8 blocking adds +28-29% on ffn_gate and attn_qkv.",
+      metrics: [
+        { k: "Q6_K B=16 Speedup", v: "16.98x (647.8 ms)" },
+        { k: "Q6_K B=8 Peak", v: "23.57 GF/s" },
+        { k: "Cycles / Op", v: "0.098 cyc/op" },
+        { k: "Float FMAs", v: "1 per 256 weights" }
+      ],
+      controls: [
+        {
+          type: "segmented", label: "GEMV Kernel Path", key: "ch4.kernel",
+          options: [
+            { value: "scalar", label: "v0.1.0 Baseline" },
+            { value: "avx2", label: "FP32 SIMD" },
+            { value: "q8k", label: "Q8_K INT8 (16.98x)" },
+            { value: "cwenr", label: "CWENR v4 Dual" }
+          ]
+        }
+      ],
+      telemetry: function () {
+        var map = {
+          scalar: { ms: "701.9 ms", mode: "Scalar Unpack", eff: "1.0x", cls: "rose" },
+          avx2: { ms: "197.0 ms", mode: "Pure SIMD FP32", eff: "3.56x", cls: "amber" },
+          q8k: { ms: "98.2 ms", mode: "Q8_K 256-w INT8", eff: "16.98x (B=16)", cls: "emerald" },
+          cwenr: { ms: "Dual-Out", mode: "T_Q4_0RSI Split", eff: "4-row Interleaved", cls: "violet" }
+        };
+        var m = map[state.ch4.kernel];
+        return [
+          { label: "Kernel Mode", val: m.mode, cls: "" },
+          { label: "Q6_K B=1 Time", val: m.ms, cls: m.cls },
+          { label: "Speedup", val: m.eff, cls: m.cls }
+        ];
+      }
+    },
+    {
+      id: "sparsity",
+      short: "BlockMask Sparsity",
+      sub: "Skip ~40% near-zero cols",
+      version: "v0.7.0",
+      category: "Sparsity",
+      title: "5. Hoisted Activation-Sparsity BlockMask",
+      subtitle: "Detecting near-zero post-SiLU activations once per layer to skip entire weight columns across all 5,120 rows.",
+      intuition: "After the SiLU gate in the MLP, roughly 40% of the 17,408 intermediate numbers are essentially zero. Multiplying a giant matrix column by zero is pure wasted memory bandwidth! Because cwen already scans each 32-number block of x to find its maximum value during quantization, it gets a 1-bit 'active or zero' bitmask (smask) for free. Then, across all 5,120 output rows of ffn_down, whenever a bit in smask is 0, the CPU leaps right over that weight block without loading, unpacking, or multiplying it.",
+      runc: "Inside <code>quant_x_q8_0</code> / <code>CWEN_ACT_SPARSITY=&lt;f&gt;</code>, each 32-element block sets a bit in <code>uint64_t smask[]</code> if <code>amax &gt;= threshold</code>. The hoisted bitmask skips <code>Q4_1</code> weight loads and FMA/VNNI ops across all <code>M = 5120</code> rows of <code>ffn_down</code> (64 layers, 3.56 GiB total).",
+      fast: "Measured +48.3% speedup on 50%-sparse Q4_1 ffn_down with near-zero overhead for building the bitmask, directly reducing both DRAM reads and ALU work.",
+      metrics: [
+        { k: "Sparse Q4_1 Gain", v: "+48.3% faster" },
+        { k: "Mask Granularity", v: "1 bit / 32 floats" },
+        { k: "ffn_down Weight", v: "3.56 GiB (64L)" },
+        { k: "Scan Cost", v: "Free in quant_x" }
+      ],
+      controls: [
+        {
+          type: "segmented", label: "BlockMask Skipping", key: "ch5.maskOn",
+          options: [
+            { value: false, label: "Dense (Off)" },
+            { value: true, label: "BlockMask Active" }
+          ]
+        },
+        {
+          type: "slider", label: "Activation Sparsity", key: "ch5.sparsity",
+          min: 10, max: 70, step: 5, suffix: "%"
+        }
+      ],
+      telemetry: function () {
+        var sp = state.ch5.sparsity;
+        var saved = state.ch5.maskOn ? sp : 0;
+        var gain = state.ch5.maskOn ? ((100 / (100 - sp * 0.65) - 1) * 100).toFixed(1) : "0.0";
+        return [
+          { label: "Skipped Blocks", val: saved + "%", cls: state.ch5.maskOn ? "emerald" : "rose" },
+          { label: "Est. FFN Speedup", val: "+" + gain + "%", cls: state.ch5.maskOn ? "emerald" : "amber" },
+          { label: "Mask Storage", val: "544 bits (68 B)", cls: "" }
+        ];
+      }
+    },
+    {
+      id: "gdn",
+      short: "GatedDeltaNet (48L)",
+      sub: "O(1) 128x128 Srec State",
+      version: "v0.2.0 -> v0.4.0",
+      category: "Recurrent Backbone",
+      title: "6. GatedDeltaNet Recurrent State (48 Layers, O(1) Memory)",
+      subtitle: "How 75% of the model remembers arbitrarily long conversations inside a fixed 128x128 matrix per head.",
+      intuition: "Instead of saving every past token forever, each of the 48 GatedDeltaNet layers keeps a compact 128x128 'memory grid' (Srec) per head. First, a tiny 4-token sliding conv1d mixes immediate neighbors. Then gdn_step updates the grid in two clean row-major sweeps: Pass A reads the old grid to see what it predicted (sk) and computes the correction (delta). Pass B applies the decay gate, writes the rank-1 update into Srec, and computes the output vector o in the very same sweep. Because Srec never grows with sentence length, memory stays constant O(1) even at 32,000 tokens!",
+      runc: "<code>conv1d_update</code> (SoA SIMD, <code>CONV_K=4</code>, <code>QKV_DIM=10240</code>) -> 2-pass row-major fused <code>gdn_step</code> over <code>LVH=48</code> heads (<code>LSD=128</code>, <code>128x128</code> state per head) -> inline gated RMSNorm using Cephes <code>exp256</code>/<code>silu256</code>. Toggle <code>CWEN_SREC_F16=1</code> halves state from 144 MiB to 72 MiB.",
+      fast: "Fusing Pass B (rank-1 update + output dot) cuts Srec DRAM passes by 33%. CWEN_SREC_F16=1 cuts state RAM 50% (144 -> 72 MiB) with cosine similarity 1.000000, and accelerates speculative state snapshots 4.95x (27.17 ms).",
+      metrics: [
+        { k: "Memory Scaling", v: "O(1) Constant" },
+        { k: "Srec FP32 vs F16", v: "144 -> 72 MiB" },
+        { k: "F16 Accuracy", v: "cos = 1.000000" },
+        { k: "SNAP Pair Speed", v: "4.95x (27.17 ms)" }
+      ],
+      controls: [
+        {
+          type: "segmented", label: "Srec State Precision", key: "ch6.prec",
+          options: [
+            { value: "f32", label: "FP32 (144 MiB)" },
+            { value: "f16", label: "CWEN_SREC_F16=1 (72 MiB)" }
+          ]
+        }
+      ],
+      telemetry: function () {
+        var f16 = state.ch6.prec === "f16";
+        return [
+          { label: "48L State RAM", val: f16 ? "72 MiB" : "144 MiB", cls: f16 ? "emerald" : "amber" },
+          { label: "Shape / Layer", val: "48 heads x 128x128", cls: "" },
+          { label: "Cosine Sim", val: "1.000000", cls: "emerald" }
+        ];
+      }
+    },
+    {
+      id: "attn",
+      short: "Full GQA & Split-K",
+      sub: "Bc=64, Sparse-V, FlashDec",
+      version: "v0.3.0 -> v0.8.0",
+      category: "Full Attention",
+      title: "7. Full GQA Attention, Online Bc=64 Softmax, Sparse-V & Split-K",
+      subtitle: "Zero-allocation L1d tiled softmax, skipping tiny attention weights, and parallelizing long contexts across all cores.",
+      intuition: "Every 4th floor runs Full Attention so the model can look up exact facts from thousands of tokens ago. To save memory, 6 Query heads share 1 Key/Value head (6:1 GQA: 24 Q, 4 KV). Instead of allocating a giant score array for 32,000 tokens, cwen slides a tiny Bc=64 tile through L1 cache using online softmax (0 bytes of score buffer). If a past token's attention weight falls below 1e-6 of the running total, Sparse-V skips loading its Value vector completely. At long contexts, FlashDecoding Split-K chops the timeline across all 16 CPU cores instead of leaving 12 cores idle.",
+      runc: "<code>attention_heads_kv</code> handles <code>NH=24</code>, <code>NKV=4</code> (<code>KV_MUL=6</code>), <code>HD=256</code>. Slides <code>Bc=64</code> tiles in L1d with <code>double l_sum</code> (0 B <code>Attn_ag</code>), skips <code>kv_load_slot(Vc)</code> when <code>tile_s &lt; 1e-6f * l_run</code> (Sparse-V), and merges partial <code>(m_i, l_i, o_i)</code> across threads via Split-K.",
+      fast: "Eliminates 3 MiB of attention scratch at 32k context. Sparse-V delivers +22.8% faster long-context attention with 0.00 perplexity loss. Split-K unlocks up to 4x more CPU cores when NKV=4 would otherwise cap parallelism.",
+      metrics: [
+        { k: "GQA Grouping", v: "24 Q : 4 KV (6:1)" },
+        { k: "Attn_ag Scratch", v: "0 B (Bc=64 L1d)" },
+        { k: "Sparse-V Cutoff", v: "< 1e-6 (+22.8%)" },
+        { k: "Split-K Cores", v: "4 -> 16 cores" }
+      ],
+      controls: [
+        {
+          type: "slider", label: "Context Length (pos)", key: "ch7.ctx",
+          min: 512, max: 32768, step: 512, suffix: " tok"
+        },
+        {
+          type: "segmented", label: "Parallelism", key: "ch7.splitK",
+          options: [
+            { value: false, label: "NKV Only (4T)" },
+            { value: true, label: "Split-K (16T)" }
+          ]
+        },
+        {
+          type: "segmented", label: "Sparse-V 1e-6", key: "ch7.sparseV",
+          options: [
+            { value: false, label: "Dense V Load" },
+            { value: true, label: "Sparse-V Skip" }
+          ]
+        }
+      ],
+      telemetry: function () {
+        var tiles = Math.ceil(state.ch7.ctx / 64);
+        var threads = state.ch7.splitK ? 16 : 4;
+        return [
+          { label: "Bc=64 Tiles", val: tiles + " tiles (0 B buf)", cls: "" },
+          { label: "Active Threads", val: threads + " CPU cores", cls: state.ch7.splitK ? "emerald" : "amber" },
+          { label: "V-Loads Skipped", val: state.ch7.sparseV ? "~78% skipped" : "0% (Dense)", cls: state.ch7.sparseV ? "emerald" : "rose" }
+        ];
+      }
+    },
+    {
+      id: "kv",
+      short: "Paged KV & PlanarQuant",
+      sub: "16 GiB -> 17 MiB + Sinks",
+      version: "v0.2.0 -> v0.8.0",
+      category: "KV Compression",
+      title: "8. Paged KV Cache, Attention Sinks, Q8_0 & PlanarQuant 4-bit V",
+      subtitle: "Shrinking a 16 GiB KV cache by 99.8% while protecting critical Attention Sinks and rotating Value vectors to 4.5 bits.",
+      intuition: "A naive 64-layer FP32 KV cache for 32k context reserves a massive 16.0 GiB up front even if you only typed 'Hello'. cwen slashes this in five steps: (1) Hybrid architecture needs only 16 full layers (4 GiB); (2) FP16 halves it (2 GiB); (3) Q8_0 halves it again (1.06 GiB); (4) PagedAttention allocates tiny 512-token chunks on demand (17-32 MiB at 512 tokens, -99.8%); and (5) the first 4 tokens (Attention Sinks, pos < 4) stay in golden FP16 so accuracy never degrades, while PlanarQuant applies 16 fast 2D Givens rotations to smooth Value outliers into 4.5-bit Lloyd-Max codes!",
+      runc: "<code>kv_ensure_chunk</code> allocates <code>KV_CHUNK = 512</code> slots lazily across <code>L_FULL = 16</code> layers. <code>KV_SINK_TOKS = 4</code> stay FP16 under <code>CWEN_KV_Q8=1</code>. <code>block_pq4</code> (18 B / 32 elems = 4.5 bpe) rotates V with 16 fixed 2D Givens pairs (256 FMAs/block, 2.5x cheaper than WHT-32).",
+      fast: "Cuts 32k KV reservation from 16.0 GiB down to 17-32 MiB at short prompts (-99.8%). PlanarQuant 4-bit V is 1.9x smaller than Q8_0 and 3.8x smaller than FP16 while protecting K at Q8_0 and boundary layers in FP16.",
+      metrics: [
+        { k: "64L FP32 -> Lazy", v: "16 GiB -> 17 MiB" },
+        { k: "Attention Sinks", v: "pos < 4 in FP16" },
+        { k: "PlanarQuant V", v: "4.5 bpe (18 B/32)" },
+        { k: "Givens Cost", v: "2.5x < WHT-32" }
+      ],
+      controls: [
+        {
+          type: "segmented", label: "KV Evolution Stage", key: "ch8.mode",
+          options: [
+            { value: "fp32", label: "64L FP32" },
+            { value: "fp16", label: "16L FP16" },
+            { value: "q8", label: "Lazy Q8_0" },
+            { value: "pq4", label: "PlanarQuant 4b" }
+          ]
+        }
+      ],
+      telemetry: function () {
+        var m = {
+          fp32: { ram: "16.0 GiB", bpe: "32 bpe", note: "Static 64L", cls: "rose" },
+          fp16: { ram: "2.0 GiB", bpe: "16 bpe", note: "16L Hybrid", cls: "amber" },
+          q8: { ram: "32 MiB*", bpe: "8.5 bpe", note: "Lazy + 4 Sinks", cls: "emerald" },
+          pq4: { ram: "17 MiB*", bpe: "K:8.5 / V:4.5", note: "Givens PQ4 V", cls: "violet" }
+        }[state.ch8.mode];
+        return [
+          { label: "KV Footprint", val: m.ram, cls: m.cls },
+          { label: "Bits / Element", val: m.bpe, cls: "" },
+          { label: "Protection", val: m.note, cls: "emerald" }
+        ];
+      }
+    },
+    {
+      id: "mlp",
+      short: "Fused SwiGLU MLP",
+      sub: "Single-Region OpenMP",
+      version: "v0.3.0",
+      category: "Thread Fusion",
+      title: "9. Fused SwiGLU MLP & Single-Region OpenMP",
+      subtitle: "Running gate, up, inline SiLU, down, and residual add inside one parallel team with zero fork/join stalls.",
+      intuition: "Every layer's MLP does three big matrix multiplies (gate, up, down) plus SiLU activation and residual addition. Launching a fresh OpenMP thread team for each step forces all CPU cores to stop, synchronize, and wake up 4 separate times per layer (256 stalls per token!). cwen fuses them at the call site: one single #pragma omp parallel region shares the input buffer xb across cores, computes gate and up rows back-to-back with inline SiLU, then streams straight into ffn_down with inline residual_add.",
+      runc: "In <code>mlp(layer)</code> and <code>layer_full(layer)</code>, file-scope buffers (<code>xb</code>, <code>hb</code>, <code>hb2</code>) avoid heap indirection. Small <code>static inline</code> row kernels fuse inside one <code>#pragma omp parallel</code> region: <code>gate + up + silu256 -&gt; ffn_down + residual_add</code>.",
+      fast: "Eliminates hundreds of OpenMP fork/join barriers per token and keeps xb hot in L1d cache while both gate and up read it simultaneously.",
+      metrics: [
+        { k: "Shared Input", v: "xb[5120] in L1d" },
+        { k: "MLP Width", v: "I = 17,408" },
+        { k: "OMP Regions", v: "4 -> 1 per block" },
+        { k: "Elementwise", v: "Inline silu + add" }
+      ],
+      controls: [
+        {
+          type: "segmented", label: "Thread Dispatch Mode", key: "ch9.fused",
+          options: [
+            { value: false, label: "Unfused (4 Barriers)" },
+            { value: true, label: "Single-Region Fused" }
+          ]
+        }
+      ],
+      telemetry: function () {
+        var f = state.ch9.fused;
+        return [
+          { label: "OMP Fork/Joins", val: f ? "1 / MLP" : "4 / MLP", cls: f ? "emerald" : "rose" },
+          { label: "xb Cache Reuse", val: f ? "L1d Hot (1 read)" : "Evicted (2 reads)", cls: f ? "emerald" : "amber" },
+          { label: "SiLU + Residual", val: f ? "Inline in reg" : "Separate passes", cls: "" }
+        ];
+      }
+    },
+    {
+      id: "cache",
+      short: "CPU Cache Residency",
+      sub: "L1/L2/L3 + NTA Bypass",
+      version: "v0.7.0",
+      category: "Hardware Residency",
+      title: "10. CPU Cache Hierarchy Residency (cachelm / LL3M)",
+      subtitle: "Keeping tiny hot state pinned in L1/L2/L3 while 14.4 GiB of cold weights stream right past via NTA bypass.",
+      intuition: "Think of CPU caches like a chef's workspace: L1d (32 KiB) is your cutting board, L2 (256 KiB) is the counter, L3 (45 MiB) is the pantry, and DRAM (14.4 GiB) is the warehouse. A single token uses each model weight only ONCE. If you load cold weights normally (T0), they flood the cutting board and throw your active recipes (x, Srec, KV slots) out to the warehouse! cwen's cachelm residency uses _MM_HINT_NTA so cold weights bypass L1/L2/L3 straight to the math units, while _MM_HINT_T0, pre-memset 2 MiB hugepages, mlock, and .text.hot keep active state and hot code pinned.",
+      runc: "Strict <code>_MM_HINT_NTA</code> weight prefetch + 8-line NTA layer-boundary kick; <code>_MM_HINT_T0</code> for hot <code>Kc/Vc</code> and <code>Srec</code> rows; <code>madvise(MADV_HUGEPAGE)</code> before <code>memset</code> in <code>alloc_state()</code>; hot-state-first <code>mlock</code>; <code>.text.hot</code> I-cache packing; sysfs <code>CWEN_PIN_CORES=1</code>.",
+      fast: "Valgrind Callgrind (--cache-sim=yes) measured -84.3% instructions (Ir: 389.6M -> 61.0M), -66.7% data reads (Dr), and -45.3% L1d read misses (D1mr).",
+      metrics: [
+        { k: "Instructions (Ir)", v: "-84.3% (6.39x)" },
+        { k: "Data Reads (Dr)", v: "-66.7% (3.00x)" },
+        { k: "L1d Misses (D1mr)", v: "-45.3% (1.83x)" },
+        { k: "TLB Optimization", v: "2 MiB Hugepages" }
+      ],
+      controls: [
+        {
+          type: "segmented", label: "Weight Prefetch Policy", key: "ch10.mode",
+          options: [
+            { value: "t0", label: "Naive T0 (Thrash)" },
+            { value: "nta", label: "Strict NTA Bypass" }
+          ]
+        }
+      ],
+      telemetry: function () {
+        var nta = state.ch10.mode === "nta";
+        return [
+          { label: "Weight Path", val: nta ? "_MM_HINT_NTA Bypass" : "_MM_HINT_T0 Pollute", cls: nta ? "emerald" : "rose" },
+          { label: "L1d Misses", val: nta ? "-45.3% (1.46M)" : "Baseline (2.66M)", cls: nta ? "emerald" : "amber" },
+          { label: "Hot State", val: nta ? "Pinned L1/L2 + THP" : "Evicted to DRAM", cls: nta ? "cyan" : "rose" }
+        ];
+      }
+    },
+    {
+      id: "batch_spec",
+      short: "Batching & Spec Decode",
+      sub: "5.34x agg + Lossless MTP",
+      version: "v0.6.0 -> v0.7.0",
+      category: "Throughput Scaling",
+      title: "11. Multi-Sequence Batching (-b B) & Lossless Speculative Decoding",
+      subtitle: "Amortizing the 14.4 GiB weight sweep across B=8 sequences or 8 drafted tokens with bit-exact verification.",
+      intuition: "Since reading 14.4 GiB of weights from RAM is the bottleneck, why only advance ONE token per trip? Multi-sequence batching (-b 8) loads each weight block ONCE and multiplies it against 8 conversations at once, boosting total output 5.34x! For a single user wanting faster latency, Speculative Decoding uses a tiny fast drafter (the model's own MTP blk.64 head, DFlash2, or N-gram history) to guess 8 tokens ahead, then verifies all 8 in one batched sweep. Accepted tokens are mathematically identical to serial decode; rejected tails rewind cleanly with zero-GEMV gdn_replay_prefix, and DSpark trims draft depth on hard prose.",
+      runc: "<code>-b B</code> / <code>CWEN_BATCH=B</code> uses 2-row x B-col unpack-once <code>gemvb</code> with shared-prefix prefill. Speculative decode verifies via <code>gemvb</code>, rolls back GDN via zero-GEMV <code>gdn_replay_prefix</code>, and trims draft length with <code>CWEN_DSPARK_MIN_SURV</code>.",
+      fast: "Batching reaches 1.138 agg tok/s at B=8 (5.34x vs v0.1.0, 100% bit-exact). Speculative decode delivers 1.4-3.6x (N-gram), 1.08-1.37x (MTP, zero sidecar), and 1.66x wall (DFlash2, 5-6 tokens kept/cycle).",
+      metrics: [
+        { k: "B=8 Agg Throughput", v: "1.138 tok/s (5.34x)" },
+        { k: "B=8 Stream RSS", v: "698.9 MiB (-64.5%)" },
+        { k: "DFlash2 Wall", v: "1.66x (5-6 tok/cyc)" },
+        { k: "Correctness", v: "100% Bit-Exact" }
+      ],
+      controls: [
+        {
+          type: "segmented", label: "Acceleration Mode", key: "ch11.mode",
+          options: [
+            { value: "batch", label: "Multi-Seq Batch (-b)" },
+            { value: "spec", label: "Lossless Spec Decode" }
+          ]
+        },
+        {
+          type: "slider", label: "Batch / Draft Width (B)", key: "ch11.batch",
+          min: 1, max: 8, step: 1, suffix: " streams"
+        }
+      ],
+      telemetry: function () {
+        var b = state.ch11.batch;
+        if (state.ch11.mode === "batch") {
+          var toks = (0.213 * (1 + (b - 1) * 0.62)).toFixed(3);
+          var mult = (parseFloat(toks) / 0.213).toFixed(2);
+          return [
+            { label: "Weight Sweeps", val: "1 per " + b + " tokens", cls: "" },
+            { label: "Agg Throughput", val: toks + " tok/s", cls: "emerald" },
+            { label: "vs v0.1.0", val: mult + "x (Bit-Exact)", cls: "emerald" }
+          ];
+        }
+        var kept = Math.min(b, Math.max(1, Math.round(b * 0.68)));
+        return [
+          { label: "Draft -> Accepted", val: kept + " + 1 bonus / " + b, cls: "emerald" },
+          { label: "Rollback Engine", val: "Zero-GEMV Replay", cls: "violet" },
+          { label: "DSpark Trim", val: "Survival Gated", cls: "amber" }
+        ];
+      }
+    },
+    {
+      id: "bench",
+      short: "Live Benchmarks",
+      sub: "v0.1.0 -> v0.8.0 Explorer",
+      version: "v0.1.0 -> v0.8.0",
+      category: "Measured Proof",
+      title: "12. Live Benchmarks Explorer (v0.1.0 -> v0.8.0)",
+      subtitle: "Interactive 3D comparison of every verified milestone: throughput, Peak RSS, Callgrind cache profile, and 1 -> 100B kernels.",
+      intuition: "Every optimization in cwen is verified against bit-exact golden outputs and measured on full 27B geometry. Use the 4 metric tabs above to inspect how each release transformed the engine: aggregate throughput jumped 5.34x, Peak RSS shrank 92.8% down to 141.3 MiB, Valgrind Callgrind recorded 84.3% fewer instructions and 45.3% fewer L1d misses, and the 1 -> 100B microbenchmark reached 23.57 GF/s (0.098 cycles/op) on Q6_K while pointing directly to AVX2 double rmsnorm for v0.8.0.",
+      runc: "Verified via <code>make verify</code>, <code>make verify-e2e</code>, <code>tools/test_speed_gates.sh</code>, Valgrind Callgrind (<code>--cache-sim=yes</code>), and the <code>1 -&gt; 100B</code> per-function harness on 2-vCPU Xeon AVX2 + Zen 5 AVX-512.",
+      fast: "Zero compiler warnings, reproducible byte-identical binaries, and lossless token output across serial, batched, and speculative decoding.",
+      metrics: [
+        { k: "Peak Agg tok/s", v: "1.138 (5.34x)" },
+        { k: "Min Peak RSS", v: "141.3 MiB (-92.8%)" },
+        { k: "Callgrind Ir", v: "-84.3% (6.39x)" },
+        { k: "Q6_K B=16", v: "16.98x faster" }
+      ],
+      controls: [
+        {
+          type: "segmented", label: "Benchmark Suite", key: "ch12.chart",
+          options: [
+            { value: "toks", label: "tok/s (5.34x)" },
+            { value: "rss", label: "Peak RSS (-92.8%)" },
+            { value: "callgrind", label: "Callgrind (-84%)" },
+            { value: "kernels", label: "1->100B Kernels" }
+          ]
+        }
+      ],
+      telemetry: function () {
+        var m = {
+          toks: [
+            { label: "v0.1.0 Baseline", val: "0.213 tok/s", cls: "rose" },
+            { label: "v0.6.0 B=8 INT8", val: "1.138 tok/s", cls: "emerald" },
+            { label: "Net Speedup", val: "5.34x", cls: "emerald" }
+          ],
+          rss: [
+            { label: "v0.1.0 Resident", val: "1,969.6 MiB", cls: "rose" },
+            { label: "v0.4.0 Stream", val: "141.3 MiB", cls: "emerald" },
+            { label: "RAM Reduction", val: "-92.8%", cls: "emerald" }
+          ],
+          callgrind: [
+            { label: "Instructions (Ir)", val: "389.6M -> 61.0M", cls: "emerald" },
+            { label: "Data Reads (Dr)", val: "-66.7%", cls: "" },
+            { label: "L1d Misses", val: "-45.3%", cls: "violet" }
+          ],
+          kernels: [
+            { label: "Q6_K B=8 Peak", val: "23.57 GF/s", cls: "emerald" },
+            { label: "Cycles / Op", val: "0.098 cyc/op", cls: "" },
+            { label: "Q6_K B=16 Gain", val: "16.98x", cls: "amber" }
+          ]
+        };
+        return m[state.ch12.chart];
+      }
+    }
+  ];
+
+  /* =========================================================================
+     DOM REFERENCES
+     ========================================================================= */
+  const elContainer = document.getElementById("canvas-container");
+  const elLabels = document.getElementById("labels-layer");
+  const elTelemetry = document.getElementById("hud-telemetry");
+  const elChapterList = document.getElementById("chapter-list");
+  const elDrawerScroll = document.getElementById("drawer-scroll");
+  const elCounter = document.getElementById("ch-counter");
+  const elSidebar = document.getElementById("sidebar");
+  const elDrawer = document.getElementById("drawer");
+  const elRenderBadge = document.getElementById("render-mode-badge");
+
+  /* =========================================================================
+     THREE.JS ENGINE + CUSTOM ORBIT CONTROLLER
+     ========================================================================= */
+  let renderer, scene, camera, rootGroup, gridHelper, ambLight, dirLight, rimLight;
+  let activeUpdater = null;
+  let activeLabels = []; /* { pos: THREE.Vector3, text: string, el: HTMLElement } */
+
+  const orbit = {
+    theta: 0.58,
+    phi: 1.12,
+    radius: 15,
+    targetTheta: 0.58,
+    targetPhi: 1.12,
+    targetRadius: 15,
+    panY: 0,
+    targetPanY: 0,
+    dragging: false,
+    lastX: 0,
+    lastY: 0
+  };
+
+  function setCameraPreset(theta, phi, radius, panY) {
+    orbit.targetTheta = theta;
+    orbit.targetPhi = phi;
+    orbit.targetRadius = radius;
+    orbit.targetPanY = panY || 0;
+  }
+
+  function initThree() {
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(elContainer.clientWidth, elContainer.clientHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    elContainer.appendChild(renderer.domElement);
+
+    scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x070a10, 0.018);
+
+    camera = new THREE.PerspectiveCamera(44, elContainer.clientWidth / Math.max(1, elContainer.clientHeight), 0.1, 200);
+
+    ambLight = new THREE.AmbientLight(0xcbd5e1, 0.72);
+    scene.add(ambLight);
+
+    dirLight = new THREE.DirectionalLight(0xffffff, 1.35);
+    dirLight.position.set(12, 18, 14);
+    scene.add(dirLight);
+
+    rimLight = new THREE.DirectionalLight(0x38bdf8, 0.75);
+    rimLight.position.set(-14, 8, -12);
+    scene.add(rimLight);
+
+    gridHelper = new THREE.GridHelper(34, 34, 0x1e293b, 0x0f172a);
+    gridHelper.position.y = -4.6;
+    scene.add(gridHelper);
+
+    rootGroup = new THREE.Group();
+    scene.add(rootGroup);
+
+    attachOrbitEvents(renderer.domElement);
+  }
+
+  function attachOrbitEvents(dom) {
+    dom.addEventListener("pointerdown", function (e) {
+      orbit.dragging = true;
+      orbit.lastX = e.clientX;
+      orbit.lastY = e.clientY;
+      dom.setPointerCapture(e.pointerId);
+    });
+    dom.addEventListener("pointermove", function (e) {
+      if (!orbit.dragging) return;
+      var dx = e.clientX - orbit.lastX;
+      var dy = e.clientY - orbit.lastY;
+      orbit.lastX = e.clientX;
+      orbit.lastY = e.clientY;
+      orbit.targetTheta -= dx * 0.007;
+      orbit.targetPhi = Math.max(0.22, Math.min(Math.PI * 0.48, orbit.targetPhi - dy * 0.006));
+    });
+    dom.addEventListener("pointerup", function () { orbit.dragging = false; });
+    dom.addEventListener("pointercancel", function () { orbit.dragging = false; });
+    dom.addEventListener("wheel", function (e) {
+      e.preventDefault();
+      orbit.targetRadius = Math.max(5.5, Math.min(34, orbit.targetRadius + e.deltaY * 0.012));
+    }, { passive: false });
+  }
+
+  function clearScene() {
+    elLabels.innerHTML = "";
+    activeLabels = [];
+    activeUpdater = null;
+    if (!state.useThree || !rootGroup) return;
+    while (rootGroup.children.length > 0) {
+      var obj = rootGroup.children[0];
+      rootGroup.remove(obj);
+      obj.traverse(function (child) {
+        if (child.geometry) child.geometry.dispose();
+        if (child.material) {
+          if (Array.isArray(child.material)) {
+            child.material.forEach(function (m) { m.dispose(); });
+          } else {
+            child.material.dispose();
+          }
+        }
+      });
+    }
+  }
+
+  function addLabel(x, y, z, text) {
+    var el = document.createElement("div");
+    el.className = "scene-label";
+    el.textContent = text;
+    elLabels.appendChild(el);
+    var item = { pos: state.useThree ? new THREE.Vector3(x, y, z) : { x: x, y: y, z: z }, text: text, el: el };
+    activeLabels.push(item);
+    return item;
+  }
+
+  function makeMat(hex, opts) {
+    var o = opts || {};
+    return new THREE.MeshStandardMaterial({
+      color: hex,
+      emissive: o.emissive !== undefined ? o.emissive : hex,
+      emissiveIntensity: o.emissiveIntensity !== undefined ? o.emissiveIntensity : 0.22,
+      roughness: o.roughness !== undefined ? o.roughness : 0.34,
+      metalness: o.metalness !== undefined ? o.metalness : 0.25,
+      transparent: !!o.transparent,
+      opacity: o.opacity !== undefined ? o.opacity : 1.0,
+      wireframe: !!o.wireframe
+    });
+  }
+
+  /* =========================================================================
+     12 THREE.JS CHAPTER SCENE BUILDERS
+     ========================================================================= */
+
+  /* --- Chapter 1: 27B Hybrid Tower (64 Layers) --- */
+  function buildCh1() {
+    setCameraPreset(0.62, 1.18, 16.5, 0.2);
+    var slabs = [];
+    var totalH = 9.2;
+    var stepY = totalH / 64;
+    var geoGDN = new THREE.BoxGeometry(3.2, stepY * 0.72, 3.2);
+    var geoFull = new THREE.BoxGeometry(3.75, stepY * 0.84, 3.75);
+
+    for (var i = 0; i < 64; i++) {
+      var isFull = ((i + 1) % 4 === 0);
+      var mat = makeMat(isFull ? 0xf59e0b : 0x38bdf8, {
+        emissiveIntensity: isFull ? 0.38 : 0.2,
+        transparent: true,
+        opacity: 0.92
+      });
+      var m = new THREE.Mesh(isFull ? geoFull : geoGDN, mat);
+      m.position.y = -4.2 + i * stepY;
+      m.userData = { idx: i, isFull: isFull };
+      rootGroup.add(m);
+      slabs.push(m);
+    }
+
+    /* Token pulse ring */
+    var pulseRing = new THREE.Mesh(
+      new THREE.TorusGeometry(2.45, 0.08, 12, 48),
+      makeMat(0x10b981, { emissiveIntensity: 0.9 })
+    );
+    pulseRing.rotation.x = Math.PI / 2;
+    rootGroup.add(pulseRing);
+
+    /* Roofline pillar on right */
+    var roofBase = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.2, 2.2), makeMat(0x334155, { emissiveIntensity: 0.05 }));
+    roofBase.position.set(4.8, -4.2, 0);
+    rootGroup.add(roofBase);
+
+    var roofBar = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1, 1.4), makeMat(0x10b981, { emissiveIntensity: 0.35 }));
+    roofBar.position.set(4.8, -4.0, 0);
+    rootGroup.add(roofBar);
+
+    addLabel(0, 5.4, 0, "lm_head (248,320 x 5,120)");
+    addLabel(-2.8, 0.8, 0, "48 GatedDeltaNet (Cyan)");
+    addLabel(-2.8, -1.6, 0, "16 Full GQA Attn (Amber, 1:3)");
+    addLabel(4.8, 2.4, 0, "Roofline tok/s = BW / 14.4 GiB");
+
+    activeUpdater = function (t) {
+      var filter = state.ch1.filter;
+      var activeLayer = Math.floor((t * 14) % 64);
+      var pulseY = -4.2 + activeLayer * stepY;
+      pulseRing.position.y = pulseY;
+      pulseRing.scale.setScalar(1 + 0.06 * Math.sin(t * 8));
+
+      for (var i = 0; i < slabs.length; i++) {
+        var s = slabs[i];
+        var isFull = s.userData.isFull;
+        var dimmed = (filter === "gdn" && isFull) || (filter === "full" && !isFull);
+        var dist = Math.abs(i - activeLayer);
+        s.material.opacity = dimmed ? 0.14 : (dist < 2 ? 1.0 : 0.86);
+        s.material.emissiveIntensity = dimmed ? 0.02 : (dist === 0 ? 1.15 : (isFull ? 0.35 : 0.18));
+        var sc = dist === 0 ? 1.08 : 1.0;
+        s.scale.set(sc, 1, sc);
+      }
+
+      var h = Math.max(0.4, (state.ch1.bw / 120) * 6.5);
+      roofBar.scale.y = h;
+      roofBar.position.y = -4.1 + h * 0.5;
+    };
+  }
+
+  /* --- Chapter 2: Zero-Copy mmap & CWEN_STREAM --- */
+  function buildCh2() {
+    setCameraPreset(0.42, 1.16, 16.5, 0);
+    var diskSlices = [];
+    var ramSlices = [];
+    var count = 32; /* 2 layers per visual slab = 64 layers */
+    var geo = new THREE.BoxGeometry(2.8, 0.18, 2.2);
+
+    for (var i = 0; i < count; i++) {
+      var y = -3.8 + i * 0.25;
+      var dMesh = new THREE.Mesh(geo, makeMat(0x38bdf8, { transparent: true, opacity: 0.45, emissiveIntensity: 0.12 }));
+      dMesh.position.set(-3.6, y, 0);
+      rootGroup.add(dMesh);
+      diskSlices.push(dMesh);
+
+      var rMesh = new THREE.Mesh(geo, makeMat(0x10b981, { transparent: true, opacity: 0.08, emissiveIntensity: 0.1 }));
+      rMesh.position.set(3.4, y, 0);
+      rootGroup.add(rMesh);
+      ramSlices.push(rMesh);
+    }
+
+    /* Wireframe containers */
+    var diskBox = new THREE.Mesh(
+      new THREE.BoxGeometry(3.3, 8.4, 2.7),
+      makeMat(0x475569, { wireframe: true, emissiveIntensity: 0.05 })
+    );
+    diskBox.position.set(-3.6, 0.1, 0);
+    rootGroup.add(diskBox);
+
+    var ramBox = new THREE.Mesh(
+      new THREE.BoxGeometry(3.3, 8.4, 2.7),
+      makeMat(0x10b981, { wireframe: true, emissiveIntensity: 0.15 })
+    );
+    ramBox.position.set(3.4, 0.1, 0);
+    rootGroup.add(ramBox);
+
+    /* Transfer beam */
+    var beam = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 4.2, 12), makeMat(0x38bdf8, { emissiveIntensity: 0.85 }));
+    beam.rotation.z = Math.PI / 2;
+    rootGroup.add(beam);
+
+    addLabel(-3.6, 4.8, 0, "14.4 GiB GGUF on Disk (mmap)");
+    addLabel(3.4, 4.8, 0, "Active RAM Window");
+    addLabel(0, 1.8, 0, "WILLNEED ahead / DONTNEED behind");
+
+    activeUpdater = function (t) {
+      var isStream = state.ch2.mode === "stream";
+      var cur = Math.floor((t * 7.5) % count);
+      beam.position.set(-0.1, -3.8 + cur * 0.25, 0);
+
+      for (var i = 0; i < count; i++) {
+        var r = ramSlices[i];
+        var d = diskSlices[i];
+        if (isStream) {
+          if (i === cur) {
+            r.material.color.setHex(0x38bdf8);
+            r.material.emissive.setHex(0x38bdf8);
+            r.material.opacity = 0.98;
+            r.material.emissiveIntensity = 0.9;
+            d.material.opacity = 0.95;
+          } else if (i === (cur + 1) % count) {
+            r.material.color.setHex(0x10b981);
+            r.material.emissive.setHex(0x10b981);
+            r.material.opacity = 0.72;
+            r.material.emissiveIntensity = 0.55;
+            d.material.opacity = 0.65;
+          } else if (i === (cur - 1 + count) % count) {
+            r.material.color.setHex(0xf43f5e);
+            r.material.emissive.setHex(0xf43f5e);
+            r.material.opacity = 0.3;
+            r.material.emissiveIntensity = 0.25;
+            d.material.opacity = 0.35;
+          } else {
+            r.material.opacity = 0.04;
+            r.material.emissiveIntensity = 0.0;
+            d.material.opacity = 0.32;
+          }
+        } else {
+          var loaded = i <= cur;
+          r.material.color.setHex(loaded ? 0xf43f5e : 0xf59e0b);
+          r.material.emissive.setHex(loaded ? 0xf43f5e : 0xf59e0b);
+          r.material.opacity = loaded ? 0.78 : 0.42;
+          r.material.emissiveIntensity = i === cur ? 0.9 : 0.24;
+          d.material.opacity = 0.5;
+        }
+      }
+    };
+  }
+
+  /* --- Chapter 3: Vectorized Double RMSNorm & Interleaved mRoPE --- */
+  function buildCh3() {
+    setCameraPreset(0.38, 1.12, 15.5, 0);
+    /* Left: RMSNorm bars */
+    var rawBars = [];
+    var normBars = [];
+    var barGeo = new THREE.BoxGeometry(0.24, 1, 0.24);
+    for (var i = 0; i < 16; i++) {
+      var x = -5.6 + i * 0.34;
+      var rb = new THREE.Mesh(barGeo, makeMat(0xf59e0b, { emissiveIntensity: 0.25 }));
+      rb.position.set(x, -1.5, -1.1);
+      rootGroup.add(rb);
+      rawBars.push(rb);
+
+      var nb = new THREE.Mesh(barGeo, makeMat(0x10b981, { emissiveIntensity: 0.35 }));
+      nb.position.set(x, -1.5, 1.1);
+      rootGroup.add(nb);
+      normBars.push(nb);
+    }
+
+    /* AVX2 4-wide f64 scanner bar */
+    var f64Bar = new THREE.Mesh(
+      new THREE.BoxGeometry(1.4, 0.22, 2.8),
+      makeMat(0x38bdf8, { transparent: true, opacity: 0.65, emissiveIntensity: 0.8 })
+    );
+    f64Bar.position.set(-4.0, -2.1, 0);
+    rootGroup.add(f64Bar);
+
+    /* Right: Interleaved mRoPE complex pair rings */
+    var arrows = [];
+    var secColors = [0x38bdf8, 0xa78bfa, 0xf59e0b];
+    for (var p = 0; p < 12; p++) {
+      var z = -3.3 + p * 0.6;
+      var sec = p < 4 ? 0 : (p < 8 ? 1 : 2);
+      var ring = new THREE.Mesh(
+        new THREE.TorusGeometry(1.35, 0.035, 8, 36),
+        makeMat(secColors[sec], { transparent: true, opacity: 0.45 })
+      );
+      ring.position.set(3.4, 0.4, z);
+      rootGroup.add(ring);
+
+      var arm = new THREE.Group();
+      arm.position.set(3.4, 0.4, z);
+      var rod = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.3, 8), makeMat(secColors[sec], { emissiveIntensity: 0.7 }));
+      rod.position.y = 0.65;
+      arm.add(rod);
+      var tip = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 12), makeMat(0xffffff, { emissive: secColors[sec], emissiveIntensity: 0.9 }));
+      tip.position.y = 1.32;
+      arm.add(tip);
+      rootGroup.add(arm);
+      arrows.push({ arm: arm, idx: p });
+    }
+
+    addLabel(-3.1, 3.0, 0, "AVX2 f64 RMSNorm (4x double FMA)");
+    addLabel(3.4, 3.0, 0, "Interleaved mRoPE Pairs (NROT=64)");
+
+    activeUpdater = function (t) {
+      var scan = Math.floor((t * 3.5) % 4);
+      f64Bar.position.x = -5.1 + scan * 1.36;
+
+      for (var i = 0; i < 16; i++) {
+        var rawH = 1.2 + Math.abs(Math.sin(i * 0.9 + t * 1.4)) * 3.2;
+        rawBars[i].scale.y = rawH;
+        rawBars[i].position.y = -2.2 + rawH * 0.5;
+
+        var normH = 1.3 + Math.sin(i * 0.9 + t * 1.4) * 0.45;
+        normBars[i].scale.y = normH;
+        normBars[i].position.y = -2.2 + normH * 0.5;
+      }
+
+      var posNorm = state.ch3.pos / 512;
+      var yarnScale = state.ch3.yarn ? 0.35 : 1.0;
+      for (var p = 0; p < arrows.length; p++) {
+        var freq = Math.pow(0.62, p) * yarnScale;
+        arrows[p].arm.rotation.z = -(posNorm * 2.2 + t * 0.8) * freq;
+      }
+    };
+  }
+
+  /* --- Chapter 4: Inside the Quantized GEMV Kernel --- */
+  function buildCh4() {
+    setCameraPreset(0.48, 1.08, 15.8, 0);
+    /* Weight blocks (left) -> SIMD lanes (middle) -> Accumulators (right) */
+    var nibbles = [];
+    var nibGeo = new THREE.BoxGeometry(0.48, 0.48, 0.48);
+    for (var r = 0; r < 4; r++) {
+      for (var c = 0; c < 8; c++) {
+        var m = new THREE.Mesh(nibGeo, makeMat(0xa78bfa, { emissiveIntensity: 0.35 }));
+        m.position.set(-5.2 + c * 0.62, -1.5 + r * 1.1, 0);
+        m.userData = { r: r, c: c };
+        rootGroup.add(m);
+        nibbles.push(m);
+      }
+    }
+
+    /* SIMD Lane Pipes */
+    var lanes = [];
+    for (var l = 0; l < 4; l++) {
+      var pipe = new THREE.Mesh(
+        new THREE.BoxGeometry(3.6, 0.42, 0.85),
+        makeMat(0x38bdf8, { transparent: true, opacity: 0.72, emissiveIntensity: 0.4 })
+      );
+      pipe.position.set(1.3, -1.5 + l * 1.1, 0);
+      rootGroup.add(pipe);
+      lanes.push(pipe);
+    }
+
+    /* Output Float Accumulator Orbs */
+    var orbs = [];
+    for (var o = 0; o < 4; o++) {
+      var orb = new THREE.Mesh(new THREE.SphereGeometry(0.45, 20, 20), makeMat(0x10b981, { emissiveIntensity: 0.75 }));
+      orb.position.set(4.8, -1.5 + o * 1.1, 0);
+      rootGroup.add(orb);
+      orbs.push(orb);
+    }
+
+    /* Moving data packets */
+    var packets = [];
+    for (var k = 0; k < 12; k++) {
+      var pk = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.32), makeMat(0xf59e0b, { emissiveIntensity: 0.95 }));
+      rootGroup.add(pk);
+      packets.push(pk);
+    }
+
+    addLabel(-3.0, 3.0, 0, "Packed 4/5/6-bit Weights");
+    addLabel(1.3, 3.0, 0, "AVX2/AVX-512 SIMD Lanes");
+    addLabel(4.8, 3.0, 0, "1 Float FMA / 256 Weights");
+
+    activeUpdater = function (t) {
+      var mode = state.ch4.kernel;
+      var activeRows = mode === "scalar" ? 1 : (mode === "avx2" ? 2 : 4);
+      var speed = mode === "scalar" ? 0.9 : (mode === "avx2" ? 2.2 : (mode === "q8k" ? 4.8 : 4.0));
+
+      for (var i = 0; i < lanes.length; i++) {
+        var on = i < activeRows;
+        lanes[i].material.opacity = on ? 0.85 : 0.14;
+        lanes[i].material.color.setHex(mode === "cwenr" && i % 2 === 1 ? 0xf59e0b : (mode === "q8k" ? 0x10b981 : 0x38bdf8));
+        lanes[i].material.emissive.copy(lanes[i].material.color);
+        orbs[i].scale.setScalar(on ? (1 + 0.14 * Math.sin(t * speed * 2 + i)) : 0.45);
+        orbs[i].material.opacity = on ? 1.0 : 0.25;
+      }
+
+      for (var j = 0; j < nibbles.length; j++) {
+        var nb = nibbles[j];
+        var onR = nb.userData.r < activeRows;
+        nb.material.opacity = onR ? 0.95 : 0.2;
+        nb.position.z = onR ? Math.sin(t * speed + nb.userData.c * 0.5) * 0.25 : 0;
+      }
+
+      for (var k = 0; k < packets.length; k++) {
+        var row = k % activeRows;
+        var prog = ((t * speed * 0.35 + k * 0.19) % 1);
+        packets[k].position.set(-0.5 + prog * 5.1, -1.5 + row * 1.1, 0.55);
+        packets[k].visible = row < activeRows;
+      }
+    };
+  }
+
+  /* --- Chapter 5: Hoisted Activation-Sparsity BlockMask --- */
+  function buildCh5() {
+    setCameraPreset(0.55, 1.02, 16.0, -0.3);
+    var cols = 16;
+    var rows = 8;
+    var actBlocks = [];
+    var maskBits = [];
+    var weightCols = [];
+
+    /* Deterministic pseudo-random activation magnitudes */
+    var mags = [0.92, 0.04, 0.78, 0.02, 0.11, 0.85, 0.03, 0.64, 0.95, 0.08, 0.01, 0.71, 0.49, 0.05, 0.88, 0.19];
+
+    var actGeo = new THREE.BoxGeometry(0.46, 0.55, 0.46);
+    var bitGeo = new THREE.BoxGeometry(0.42, 0.22, 0.42);
+    var wGeo = new THREE.BoxGeometry(0.44, 0.38, 0.44);
+
+    for (var c = 0; c < cols; c++) {
+      var x = -4.5 + c * 0.6;
+      var ab = new THREE.Mesh(actGeo, makeMat(0x38bdf8, { emissiveIntensity: 0.5 }));
+      ab.position.set(x, 2.8, 0);
+      rootGroup.add(ab);
+      actBlocks.push(ab);
+
+      var mb = new THREE.Mesh(bitGeo, makeMat(0x10b981, { emissiveIntensity: 0.7 }));
+      mb.position.set(x, 1.8, 0);
+      rootGroup.add(mb);
+      maskBits.push(mb);
+
+      var colMeshes = [];
+      for (var r = 0; r < rows; r++) {
+        var wm = new THREE.Mesh(wGeo, makeMat(0xa78bfa, { transparent: true, opacity: 0.85 }));
+        wm.position.set(x, 0.8 - r * 0.55, 0);
+        rootGroup.add(wm);
+        colMeshes.push(wm);
+      }
+      weightCols.push(colMeshes);
+    }
+
+    var scanner = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 1.6, 1.1),
+      makeMat(0xf59e0b, { transparent: true, opacity: 0.75, emissiveIntensity: 0.95 })
+    );
+    scanner.position.set(-4.5, 2.3, 0);
+    rootGroup.add(scanner);
+
+    addLabel(0, 3.8, 0, "Post-SiLU x Blocks (32 floats each)");
+    addLabel(0, 1.8, 1.2, "Hoisted 1-bit uint64_t smask[]");
+    addLabel(0, -3.7, 0, "ffn_down Q4_1 Weight Columns (Skipped when bit=0)");
+
+    activeUpdater = function (t) {
+      var thresh = state.ch5.sparsity / 100;
+      var on = state.ch5.maskOn;
+      var scanX = -4.5 + ((t * 4.5) % (cols * 0.6));
+      scanner.position.x = scanX;
+
+      for (var c = 0; c < cols; c++) {
+        var zeroed = mags[c] < thresh;
+        var skip = on && zeroed;
+
+        actBlocks[c].scale.y = 0.25 + mags[c] * 1.4;
+        actBlocks[c].material.color.setHex(zeroed ? 0x475569 : 0x38bdf8);
+        actBlocks[c].material.emissive.setHex(zeroed ? 0x1e293b : 0x38bdf8);
+
+        maskBits[c].material.color.setHex(skip ? 0xf43f5e : 0x10b981);
+        maskBits[c].material.emissive.setHex(skip ? 0xf43f5e : 0x10b981);
+        maskBits[c].material.emissiveIntensity = skip ? 0.2 : 0.85;
+
+        for (var r = 0; r < rows; r++) {
+          var wm = weightCols[c][r];
+          wm.material.wireframe = skip;
+          wm.material.opacity = skip ? 0.16 : 0.88;
+          wm.material.color.setHex(skip ? 0x64748b : 0xa78bfa);
+          wm.material.emissiveIntensity = skip ? 0.02 : (0.2 + 0.2 * Math.sin(t * 4 - r * 0.5));
+        }
+      }
+    };
+  }
+
+  /* --- Chapter 6: GatedDeltaNet Recurrent State --- */
+  function buildCh6() {
+    setCameraPreset(0.64, 1.0, 15.2, 0);
+    /* 12x12 visual tile grid representing 128x128 Srec */
+    var gridN = 12;
+    var cells = [];
+    var cellGeo = new THREE.BoxGeometry(0.42, 0.36, 0.42);
+    for (var r = 0; r < gridN; r++) {
+      for (var c = 0; c < gridN; c++) {
+        var m = new THREE.Mesh(cellGeo, makeMat(0x38bdf8, { emissiveIntensity: 0.25 }));
+        m.position.set(-2.75 + c * 0.5, 0, -2.75 + r * 0.5);
+        m.userData = { r: r, c: c };
+        rootGroup.add(m);
+        cells.push(m);
+      }
+    }
+
+    /* Causal conv1d tubes (CONV_K=4) */
+    var convTubes = [];
+    for (var k = 0; k < 4; k++) {
+      var tube = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 4.6, 14), makeMat(0xa78bfa, { emissiveIntensity: 0.35 }));
+      tube.rotation.z = Math.PI / 2;
+      tube.position.set(0, 2.2, -4.6 - k * 0.65);
+      rootGroup.add(tube);
+      convTubes.push(tube);
+    }
+
+    /* Pass A / Pass B sweep bar */
+    var sweep = new THREE.Mesh(
+      new THREE.BoxGeometry(6.4, 0.55, 0.28),
+      makeMat(0x10b981, { transparent: true, opacity: 0.72, emissiveIntensity: 0.9 })
+    );
+    rootGroup.add(sweep);
+
+    addLabel(0, 3.2, -5.2, "SoA SIMD conv1d_update (CONV_K=4)");
+    addLabel(0, 1.4, 0, "128x128 Srec Matrix (O(1) State)");
+    addLabel(0, -1.6, 3.6, "Pass A (sk/delta) -> Pass B (Rank-1 + o)");
+
+    activeUpdater = function (t) {
+      var f16 = state.ch6.prec === "f16";
+      var phase = (t * 0.55) % 2; /* 0..1 Pass A, 1..2 Pass B */
+      var isPassB = phase >= 1.0;
+      var rowPos = (phase % 1) * gridN;
+
+      sweep.position.set(0, 0.25, -2.75 + rowPos * 0.5);
+      sweep.material.color.setHex(isPassB ? 0x10b981 : 0x38bdf8);
+      sweep.material.emissive.setHex(isPassB ? 0x10b981 : 0x38bdf8);
+
+      for (var i = 0; i < cells.length; i++) {
+        var cell = cells[i];
+        var dist = Math.abs(cell.userData.r - rowPos);
+        var h = (f16 ? 0.55 : 1.15) * (0.65 + 0.55 * Math.sin(t * 2 + cell.userData.c * 0.5 + cell.userData.r * 0.4));
+        cell.scale.y = Math.max(0.25, h);
+        cell.position.y = cell.scale.y * 0.18;
+        cell.material.color.setHex(dist < 1.0 ? (isPassB ? 0x10b981 : 0xf59e0b) : (f16 ? 0x38bdf8 : 0x60a5fa));
+        cell.material.emissiveIntensity = dist < 1.0 ? 0.9 : 0.2;
+      }
+
+      for (var k = 0; k < convTubes.length; k++) {
+        convTubes[k].material.emissiveIntensity = 0.25 + 0.45 * Math.abs(Math.sin(t * 3 - k * 0.7));
+      }
+    };
+  }
+
+  /* --- Chapter 7: Full GQA Attention, Bc=64, Sparse-V & Split-K --- */
+  function buildCh7() {
+    setCameraPreset(0.45, 1.08, 16.5, 0);
+    /* 6 Query heads on left fanning into 1 KV head */
+    var qHeads = [];
+    for (var q = 0; q < 6; q++) {
+      var qm = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.45, 0.85), makeMat(0x38bdf8, { emissiveIntensity: 0.45 }));
+      qm.position.set(-5.2, -2.2 + q * 0.9, 0);
+      rootGroup.add(qm);
+      qHeads.push(qm);
+    }
+
+    var kvHub = new THREE.Mesh(new THREE.SphereGeometry(0.7, 20, 20), makeMat(0xf59e0b, { emissiveIntensity: 0.65 }));
+    kvHub.position.set(-2.5, 0.05, 0);
+    rootGroup.add(kvHub);
+
+    /* Sequence Bc=64 tiles */
+    var tiles = [];
+    var tileImportance = [0.95, 0.12, 0.02, 0.01, 0.75, 0.03, 0.01, 0.04, 0.62, 0.01, 0.02, 0.88, 0.05, 0.01, 0.44, 0.91];
+    for (var i = 0; i < 16; i++) {
+      var tm = new THREE.Mesh(new THREE.BoxGeometry(0.46, 1.6, 1.1), makeMat(0x10b981, { transparent: true, opacity: 0.85 }));
+      tm.position.set(-0.6 + i * 0.58, 0, 0);
+      tm.userData = { imp: tileImportance[i], idx: i };
+      rootGroup.add(tm);
+      tiles.push(tm);
+    }
+
+    /* Split-K thread markers */
+    var cursors = [];
+    for (var c = 0; c < 4; c++) {
+      var cur = new THREE.Mesh(
+        new THREE.BoxGeometry(0.62, 2.3, 1.45),
+        makeMat(0x38bdf8, { wireframe: true, emissiveIntensity: 0.85 })
+      );
+      rootGroup.add(cur);
+      cursors.push(cur);
+    }
+
+    addLabel(-5.2, 3.1, 0, "6 Query Heads (NH=24)");
+    addLabel(-2.5, 1.6, 0, "1 KV Head (6:1 GQA)");
+    addLabel(3.8, 2.4, 0, "Sliding Bc=64 L1d Tiles (0 B Attn_ag)");
+
+    activeUpdater = function (t) {
+      var split = state.ch7.splitK;
+      var sparse = state.ch7.sparseV;
+      var activeCursors = split ? 4 : 1;
+
+      for (var c = 0; c < cursors.length; c++) {
+        cursors[c].visible = c < activeCursors;
+        if (cursors[c].visible) {
+          var segLen = 16 / activeCursors;
+          var pos = c * segLen + ((t * 3.2) % segLen);
+          cursors[c].position.set(-0.6 + pos * 0.58, 0, 0);
+        }
+      }
+
+      for (var i = 0; i < tiles.length; i++) {
+        var tile = tiles[i];
+        var skipped = sparse && tile.userData.imp < 0.1;
+        tile.scale.y = skipped ? 0.25 : (0.5 + tile.userData.imp * 1.1);
+        tile.material.wireframe = skipped;
+        tile.material.opacity = skipped ? 0.22 : 0.9;
+        tile.material.color.setHex(skipped ? 0x64748b : (i === 0 ? 0xf59e0b : 0x10b981));
+        tile.material.emissive.copy(tile.material.color);
+      }
+
+      kvHub.scale.setScalar(1 + 0.08 * Math.sin(t * 5));
+    };
+  }
+
+  /* --- Chapter 8: Paged KV Cache, Attention Sinks & PlanarQuant --- */
+  function buildCh8() {
+    setCameraPreset(0.55, 1.06, 16.2, 0);
+    /* Left: Giant Memory Slab morphing across KV evolution stages */
+    var slab = new THREE.Mesh(
+      new THREE.BoxGeometry(3.2, 6.4, 3.2),
+      makeMat(0xf43f5e, { transparent: true, opacity: 0.78, emissiveIntensity: 0.28 })
+    );
+    slab.position.set(-3.4, -0.8, 0);
+    rootGroup.add(slab);
+
+    var slabGhost = new THREE.Mesh(
+      new THREE.BoxGeometry(3.24, 6.44, 3.24),
+      makeMat(0x475569, { wireframe: true, emissiveIntensity: 0.05 })
+    );
+    slabGhost.position.set(-3.4, -0.8, 0);
+    rootGroup.add(slabGhost);
+
+    /* Right: Zoomed Paged 512-tok Chunk with 4 Golden Sinks + PQ4 Givens V */
+    var slots = [];
+    for (var i = 0; i < 12; i++) {
+      var isSink = i < 4;
+      var sm = new THREE.Mesh(
+        new THREE.BoxGeometry(0.5, isSink ? 1.8 : 1.15, 1.3),
+        makeMat(isSink ? 0xf59e0b : 0x38bdf8, { emissiveIntensity: isSink ? 0.65 : 0.25 })
+      );
+      sm.position.set(0.4 + i * 0.62, -1.6, 0);
+      rootGroup.add(sm);
+      slots.push(sm);
+    }
+
+    /* Givens 2D Rotation Rings hovering above V */
+    var givensGroup = new THREE.Group();
+    givensGroup.position.set(4.1, 1.4, 0);
+    for (var g = 0; g < 3; g++) {
+      var ring = new THREE.Mesh(
+        new THREE.TorusGeometry(1.1 - g * 0.22, 0.05, 10, 32),
+        makeMat(0xa78bfa, { emissiveIntensity: 0.7 })
+      );
+      ring.rotation.x = g * 0.9;
+      ring.rotation.y = g * 0.7;
+      givensGroup.add(ring);
+    }
+    rootGroup.add(givensGroup);
+
+    addLabel(-3.4, 3.1, 0, "Total KV Slab (16 GiB -> 17 MiB)");
+    addLabel(1.4, -0.1, 0, "pos < 4 Golden Sinks (FP16)");
+    addLabel(4.1, 3.1, 0, "PlanarQuant 2D Givens V (4.5 bpe)");
+
+    var targetScaleY = 0.08;
+    activeUpdater = function (t) {
+      var cfg = {
+        fp32: { sy: 1.0, col: 0xf43f5e },
+        fp16: { sy: 0.25, col: 0xf59e0b },
+        q8: { sy: 0.09, col: 0x10b981 },
+        pq4: { sy: 0.05, col: 0xa78bfa }
+      }[state.ch8.mode];
+
+      targetScaleY += (cfg.sy - targetScaleY) * 0.12;
+      slab.scale.y = targetScaleY;
+      slab.position.y = -4.0 + 3.2 * targetScaleY;
+      slab.material.color.setHex(cfg.col);
+      slab.material.emissive.setHex(cfg.col);
+
+      givensGroup.visible = state.ch8.mode === "pq4";
+      givensGroup.rotation.z = t * 1.4;
+      givensGroup.rotation.y = t * 0.9;
+
+      for (var i = 0; i < slots.length; i++) {
+        var s = slots[i];
+        if (i >= 4) {
+          var isPq = state.ch8.mode === "pq4";
+          s.material.color.setHex(isPq ? 0xa78bfa : 0x38bdf8);
+          s.material.emissive.setHex(isPq ? 0xa78bfa : 0x38bdf8);
+          s.scale.y = isPq ? 0.65 : 1.0;
+        }
+      }
+    };
+  }
+
+  /* --- Chapter 9: Fused SwiGLU MLP & Single-Region OpenMP --- */
+  function buildCh9() {
+    setCameraPreset(0.48, 1.08, 16.0, 0);
+    /* 4 CPU Core Lanes */
+    var packets = [];
+    var barriers = [];
+    var stagesX = [-4.6, -1.6, 1.4, 4.4];
+    var stageCols = [0x38bdf8, 0xa78bfa, 0x10b981, 0xf59e0b];
+
+    for (var s = 0; s < 4; s++) {
+      var block = new THREE.Mesh(
+        new THREE.BoxGeometry(2.1, 4.4, 0.45),
+        makeMat(stageCols[s], { transparent: true, opacity: 0.24, emissiveIntensity: 0.2 })
+      );
+      block.position.set(stagesX[s], 0, -0.4);
+      rootGroup.add(block);
+
+      if (s < 3) {
+        var bar = new THREE.Mesh(
+          new THREE.BoxGeometry(0.14, 4.8, 1.8),
+          makeMat(0xf43f5e, { transparent: true, opacity: 0.72, emissiveIntensity: 0.7 })
+        );
+        bar.position.set(stagesX[s] + 1.5, 0, 0);
+        rootGroup.add(bar);
+        barriers.push(bar);
+      }
+    }
+
+    for (var lane = 0; lane < 4; lane++) {
+      var y = -1.5 + lane * 1.0;
+      var rail = new THREE.Mesh(new THREE.BoxGeometry(11.4, 0.08, 0.14), makeMat(0x475569, { emissiveIntensity: 0.05 }));
+      rail.position.set(-0.1, y, 0.2);
+      rootGroup.add(rail);
+
+      for (var p = 0; p < 3; p++) {
+        var pk = new THREE.Mesh(new THREE.SphereGeometry(0.24, 14, 14), makeMat(0x38bdf8, { emissiveIntensity: 0.85 }));
+        pk.userData = { lane: lane, offset: p * 0.33 };
+        rootGroup.add(pk);
+        packets.push(pk);
+      }
+    }
+
+    addLabel(-4.6, 2.9, 0, "gate + up (shared xb)");
+    addLabel(-1.6, 2.9, 0, "inline silu256");
+    addLabel(1.4, 2.9, 0, "ffn_down");
+    addLabel(4.4, 2.9, 0, "inline residual_add");
+
+    activeUpdater = function (t) {
+      var fused = state.ch9.fused;
+      for (var b = 0; b < barriers.length; b++) {
+        barriers[b].visible = !fused;
+      }
+
+      for (var i = 0; i < packets.length; i++) {
+        var pk = packets[i];
+        var raw = (t * (fused ? 0.42 : 0.24) + pk.userData.offset + pk.userData.lane * 0.06) % 1;
+        /* In unfused mode, pause slightly at barrier boundaries */
+        var prog = fused ? raw : (Math.floor(raw * 4) / 4 + Math.min(0.25, ((raw * 4) % 1) * 0.32));
+        pk.position.set(-5.6 + prog * 11.2, -1.5 + pk.userData.lane * 1.0, 0.35);
+        pk.material.color.setHex(fused ? 0x10b981 : 0xf59e0b);
+        pk.material.emissive.copy(pk.material.color);
+      }
+    };
+  }
+
+  /* --- Chapter 10: CPU Cache Hierarchy Residency --- */
+  function buildCh10() {
+    setCameraPreset(0.45, 0.92, 16.5, 0);
+    /* Concentric Cache Torus Rings */
+    var ringSpecs = [
+      { r: 1.5, tube: 0.14, col: 0x10b981, label: "L1d (32 KiB)" },
+      { r: 2.9, tube: 0.15, col: 0x38bdf8, label: "L2 (256 KiB)" },
+      { r: 4.5, tube: 0.16, col: 0xa78bfa, label: "L3 (45 MiB)" },
+      { r: 6.3, tube: 0.18, col: 0x64748b, label: "DRAM (14.4 GiB)" }
+    ];
+    var rings = [];
+    for (var i = 0; i < ringSpecs.length; i++) {
+      var sp = ringSpecs[i];
+      var m = new THREE.Mesh(
+        new THREE.TorusGeometry(sp.r, sp.tube, 14, 64),
+        makeMat(sp.col, { emissiveIntensity: 0.35 })
+      );
+      m.rotation.x = Math.PI / 2;
+      rootGroup.add(m);
+      rings.push(m);
+    }
+
+    /* Core ALU Center */
+    var core = new THREE.Mesh(new THREE.OctahedronGeometry(0.65, 1), makeMat(0xf59e0b, { emissiveIntensity: 0.9 }));
+    rootGroup.add(core);
+
+    /* Hot state particles orbiting L1/L2 */
+    var hotParticles = [];
+    for (var h = 0; h < 12; h++) {
+      var hp = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 10), makeMat(0x10b981, { emissiveIntensity: 0.95 }));
+      rootGroup.add(hp);
+      hotParticles.push(hp);
+    }
+
+    /* Cold weight particles streaming from DRAM to Core */
+    var coldParticles = [];
+    for (var c = 0; c < 14; c++) {
+      var cp = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.26, 0.26), makeMat(0x38bdf8, { emissiveIntensity: 0.85 }));
+      rootGroup.add(cp);
+      coldParticles.push(cp);
+    }
+
+    addLabel(0, 1.3, 0, "ALU Core");
+    addLabel(1.8, 0.6, 0, "L1d 32 KiB (T0 Hot)");
+    addLabel(4.5, 0.6, 0, "L3 45 MiB (THP + mlock)");
+    addLabel(0, 3.2, -3.2, "_MM_HINT_NTA Cold Weight Bypass Arch");
+
+    activeUpdater = function (t) {
+      var nta = state.ch10.mode === "nta";
+      core.rotation.y = t * 1.8;
+
+      for (var h = 0; h < hotParticles.length; h++) {
+        var ang = t * 2.1 + h * (Math.PI * 2 / hotParticles.length);
+        var rad = nta ? (h % 2 === 0 ? 1.5 : 2.9) : (2.9 + 2.8 * Math.abs(Math.sin(t + h)));
+        hotParticles[h].position.set(Math.cos(ang) * rad, 0.22, Math.sin(ang) * rad);
+        hotParticles[h].material.color.setHex(nta ? 0x10b981 : 0xf43f5e);
+        hotParticles[h].material.emissive.copy(hotParticles[h].material.color);
+      }
+
+      for (var c = 0; c < coldParticles.length; c++) {
+        var prog = ((t * 0.55 + c / coldParticles.length) % 1);
+        var a = (c % 4) * (Math.PI / 2) + 0.4;
+        var r = 6.3 * (1 - prog);
+        var archY = nta ? Math.sin(prog * Math.PI) * 3.1 : 0.15;
+        coldParticles[c].position.set(Math.cos(a) * r, archY, Math.sin(a) * r);
+        coldParticles[c].material.color.setHex(nta ? 0x38bdf8 : 0xf43f5e);
+        coldParticles[c].material.emissive.copy(coldParticles[c].material.color);
+      }
+
+      rings[0].material.emissiveIntensity = nta ? 0.55 : (0.15 + 0.45 * Math.abs(Math.sin(t * 7)));
+      rings[0].material.color.setHex(nta ? 0x10b981 : 0xf43f5e);
+    };
+  }
+
+  /* --- Chapter 11: Multi-Sequence Batching & Speculative Decoding --- */
+  function buildCh11() {
+    setCameraPreset(0.5, 1.05, 16.5, 0);
+    /* Shared 14.4 GiB Weight Conveyor underneath */
+    var conveyor = new THREE.Mesh(
+      new THREE.BoxGeometry(10.8, 0.55, 5.2),
+      makeMat(0x334155, { emissive: 0x38bdf8, emissiveIntensity: 0.18 })
+    );
+    conveyor.position.set(0, -1.8, 0);
+    rootGroup.add(conveyor);
+
+    /* Up to 8 Sequence / Draft lanes */
+    var laneMeshes = [];
+    for (var b = 0; b < 8; b++) {
+      var group = new THREE.Group();
+      var z = -2.1 + b * 0.6;
+      for (var k = 0; k < 5; k++) {
+        var tok = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.68, 0.42), makeMat(0x10b981, { emissiveIntensity: 0.55 }));
+        tok.position.set(-4.2 + k * 2.1, -0.6, z);
+        group.add(tok);
+      }
+      rootGroup.add(group);
+      laneMeshes.push(group);
+    }
+
+    /* Verify gate arch */
+    var gate = new THREE.Mesh(
+      new THREE.BoxGeometry(0.28, 3.2, 5.6),
+      makeMat(0xa78bfa, { transparent: true, opacity: 0.42, emissiveIntensity: 0.65 })
+    );
+    gate.position.set(1.2, -0.4, 0);
+    rootGroup.add(gate);
+
+    addLabel(0, -2.8, 0, "ONE 14.4 GiB Weight Sweep (gemvb unpack-once)");
+    addLabel(1.2, 2.0, 0, "Verify / Batched GEMVB Gate");
+
+    activeUpdater = function (t) {
+      var isBatch = state.ch11.mode === "batch";
+      var B = state.ch11.batch;
+      var accepted = Math.max(1, Math.round(B * 0.68));
+
+      for (var b = 0; b < 8; b++) {
+        var grp = laneMeshes[b];
+        grp.visible = b < B;
+        var children = grp.children;
+        for (var k = 0; k < children.length; k++) {
+          var tok = children[k];
+          var x = -5.2 + (((t * 2.4 + k * 2.1 + b * 0.12) % 10.4));
+          tok.position.x = x;
+
+          if (isBatch) {
+            tok.material.color.setHex(0x38bdf8);
+            tok.material.emissive.setHex(0x38bdf8);
+            tok.position.y = -0.6 + 0.15 * Math.sin(t * 4 + b);
+          } else {
+            var ok = b < accepted;
+            tok.material.color.setHex(x > 1.2 ? (ok ? 0x10b981 : 0xf43f5e) : 0xf59e0b);
+            tok.material.emissive.copy(tok.material.color);
+            tok.position.y = (!ok && x > 1.2) ? -0.95 : -0.5;
+          }
+        }
+      }
+    };
+  }
+
+  /* --- Chapter 12: Live Benchmarks Explorer --- */
+  function buildCh12() {
+    setCameraPreset(0.36, 1.14, 15.5, 0.2);
+    var chartData = {
+      toks: [
+        { name: "v0.1.0 Base", val: 0.213, max: 1.2, unit: "0.213 tok/s", col: 0xf43f5e },
+        { name: "v0.5 FP32", val: 0.348, max: 1.2, unit: "0.348 (1.63x)", col: 0xf59e0b },
+        { name: "v0.5 INT8", val: 0.593, max: 1.2, unit: "0.593 (2.78x)", col: 0x38bdf8 },
+        { name: "v0.6 B=4 FP32", val: 0.897, max: 1.2, unit: "0.897 (4.21x)", col: 0xa78bfa },
+        { name: "v0.6 B=8 INT8", val: 1.138, max: 1.2, unit: "1.138 (5.34x)", col: 0x10b981 }
+      ],
+      rss: [
+        { name: "v0.1.0 Res", val: 1969.6, max: 2050, unit: "1,969.6 MiB", col: 0xf43f5e },
+        { name: "v0.2 Stream", val: 280.1, max: 2050, unit: "280.1 MiB", col: 0xf59e0b },
+        { name: "v0.4 Stream", val: 141.3, max: 2050, unit: "141.3 (-92.8%)", col: 0x10b981 },
+        { name: "v0.6 B=8 Strm", val: 698.9, max: 2050, unit: "698.9 MiB", col: 0x38bdf8 },
+        { name: "v0.7 Stream", val: 142.0, max: 2050, unit: "142.0 MiB", col: 0xa78bfa }
+      ],
+      callgrind: [
+        { name: "Ir v0.1.0", val: 389.6, max: 400, unit: "389.6M Ir", col: 0xf43f5e },
+        { name: "Ir v0.7.0", val: 61.0, max: 400, unit: "61.0M (-84.3%)", col: 0x10b981 },
+        { name: "Dr v0.1.0", val: 135.1, max: 400, unit: "135.1M Dr", col: 0xf59e0b },
+        { name: "Dr v0.7.0", val: 45.0, max: 400, unit: "45.0M (-66.7%)", col: 0x38bdf8 },
+        { name: "D1mr Drop", val: 145.6, max: 400, unit: "-45.3% L1d Miss", col: 0xa78bfa }
+      ],
+      kernels: [
+        { name: "Q6_K B=16", val: 16.98, max: 24, unit: "16.98x speedup", col: 0x10b981 },
+        { name: "Q6_K B=8 GF/s", val: 23.57, max: 24, unit: "23.57 GF/s", col: 0x38bdf8 },
+        { name: "Q6_K B=8 Gain", val: 12.54, max: 24, unit: "12.54x vs v0.1", col: 0xa78bfa },
+        { name: "Sparse Q4_1", val: 11.6, max: 24, unit: "+48.3% FFN", col: 0xf59e0b },
+        { name: "v0.8 f64 Norm", val: 16.0, max: 24, unit: "~4x AVX2 f64", col: 0x10b981 }
+      ]
+    };
+
+    var bars = [];
+    var barLabels = [];
+    var geo = new THREE.BoxGeometry(1.35, 1, 1.35);
+
+    for (var i = 0; i < 5; i++) {
+      var x = -4.6 + i * 2.3;
+      var m = new THREE.Mesh(geo, makeMat(0x38bdf8, { emissiveIntensity: 0.32 }));
+      m.position.set(x, -3.5, 0);
+      rootGroup.add(m);
+      bars.push({ mesh: m, curH: 0.2 });
+      barLabels.push(addLabel(x, 0, 0, ""));
+    }
+
+    var ped = new THREE.Mesh(new THREE.BoxGeometry(11.8, 0.25, 2.8), makeMat(0x1e293b, { emissiveIntensity: 0.08 }));
+    ped.position.set(0, -3.65, 0);
+    rootGroup.add(ped);
+
+    activeUpdater = function (t) {
+      var ds = chartData[state.ch12.chart];
+      for (var i = 0; i < 5; i++) {
+        var d = ds[i];
+        var targetH = Math.max(0.45, (d.val / d.max) * 6.8);
+        bars[i].curH += (targetH - bars[i].curH) * 0.12;
+        var h = bars[i].curH;
+        bars[i].mesh.scale.y = h;
+        bars[i].mesh.position.y = -3.5 + h * 0.5;
+        bars[i].mesh.material.color.setHex(d.col);
+        bars[i].mesh.material.emissive.setHex(d.col);
+        bars[i].mesh.material.emissiveIntensity = 0.25 + 0.12 * Math.sin(t * 2.5 + i);
+
+        barLabels[i].pos.set(-4.6 + i * 2.3, -3.5 + h + 0.65, 0);
+        barLabels[i].el.textContent = d.name + ": " + d.unit;
+      }
+    };
+  }
+
+  const BUILDERS = [
+    buildCh1, buildCh2, buildCh3, buildCh4, buildCh5, buildCh6,
+    buildCh7, buildCh8, buildCh9, buildCh10, buildCh11, buildCh12
+  ];
+
+  /* =========================================================================
+     2D CANVAS FALLBACK RENDERER (IF THREE.JS CDN IS BLOCKED / OFFLINE)
+     ========================================================================= */
+  let fallbackCanvas, fallbackCtx;
+
+  function initFallback2D() {
+    elRenderBadge.textContent = "2D Fallback";
+    fallbackCanvas = document.createElement("canvas");
+    fallbackCanvas.style.width = "100%";
+    fallbackCanvas.style.height = "100%";
+    elContainer.appendChild(fallbackCanvas);
+    fallbackCtx = fallbackCanvas.getContext("2d");
+    resizeFallback();
+  }
+
+  function resizeFallback() {
+    if (!fallbackCanvas) return;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    fallbackCanvas.width = Math.max(1, elContainer.clientWidth * dpr);
+    fallbackCanvas.height = Math.max(1, elContainer.clientHeight * dpr);
+    fallbackCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function renderFallback2D(t) {
+    if (!fallbackCtx) return;
+    var w = elContainer.clientWidth;
+    var h = elContainer.clientHeight;
+    fallbackCtx.clearRect(0, 0, w, h);
+
+    var ch = CHAPTERS[state.chapter];
+    var cx = w * 0.5;
+    var cy = h * 0.52;
+    var isDark = state.theme === "dark";
+
+    /* Subtle isometric grid */
+    fallbackCtx.strokeStyle = isDark ? "rgba(148,163,184,0.08)" : "rgba(15,23,42,0.08)";
+    fallbackCtx.lineWidth = 1;
+    for (var gx = -8; gx <= 8; gx++) {
+      fallbackCtx.beginPath();
+      fallbackCtx.moveTo(cx + gx * 44, cy - 190);
+      fallbackCtx.lineTo(cx + gx * 44, cy + 190);
+      fallbackCtx.stroke();
+    }
+
+    /* Animated chapter schematic */
+    var bars = 16;
+    for (var i = 0; i < bars; i++) {
+      var bx = cx - 240 + i * 32;
+      var pulse = 0.5 + 0.5 * Math.sin(t * 2.5 + i * 0.45 + state.chapter);
+      var bh = 40 + pulse * 140;
+      fallbackCtx.fillStyle = (i % 4 === 3) ? "#f59e0b" : "#38bdf8";
+      fallbackCtx.fillRect(bx, cy + 90 - bh, 22, bh);
+    }
+
+    fallbackCtx.fillStyle = isDark ? "#e2e8f0" : "#0f172a";
+    fallbackCtx.font = "700 18px Inter, sans-serif";
+    fallbackCtx.textAlign = "center";
+    fallbackCtx.fillText(ch.title, cx, cy - 140);
+    fallbackCtx.fillStyle = isDark ? "#94a3b8" : "#475569";
+    fallbackCtx.font = "500 13px Inter, sans-serif";
+    fallbackCtx.fillText("Offline 2D Schematic Mode (connect internet for full Three.js WebGL 3D)", cx, cy - 115);
+  }
+
+  /* =========================================================================
+     UI RENDERING (SIDEBAR, DRAWER, TELEMETRY, CONTROLS)
+     ========================================================================= */
+  function getNested(path) {
+    var parts = path.split(".");
+    return state[parts[0]][parts[1]];
+  }
+  function setNested(path, val) {
+    var parts = path.split(".");
+    state[parts[0]][parts[1]] = val;
+  }
+
+  function renderSidebar() {
+    elChapterList.innerHTML = "";
+    CHAPTERS.forEach(function (ch, idx) {
+      var btn = document.createElement("button");
+      btn.className = "chapter-item" + (idx === state.chapter ? " active" : "");
+      btn.innerHTML =
+        '<span class="ch-num">' + (idx + 1) + '</span>' +
+        '<span class="ch-meta">' +
+          '<span class="ch-name">' + ch.short + '</span>' +
+          '<span class="ch-sub">' + ch.sub + '</span>' +
+        '</span>';
+      btn.addEventListener("click", function () { selectChapter(idx); });
+      elChapterList.appendChild(btn);
+    });
+  }
+
+  function renderTelemetry() {
+    var ch = CHAPTERS[state.chapter];
+    var items = ch.telemetry();
+    elTelemetry.innerHTML = items.map(function (it) {
+      return '<div class="tele-pill">' +
+        '<span class="tele-label">' + it.label + '</span>' +
+        '<span class="tele-val ' + (it.cls || "") + '">' + it.val + '</span>' +
+      '</div>';
+    }).join("");
+  }
+
+  function renderDrawer() {
+    var ch = CHAPTERS[state.chapter];
+    var html =
+      '<div>' +
+        '<div class="ch-header-row">' +
+          '<span class="ver-pill">' + ch.version + '</span>' +
+          '<span class="cat-pill">' + ch.category + '</span>' +
+        '</div>' +
+        '<h1 class="drawer-title">' + ch.title + '</h1>' +
+        '<p class="drawer-subtitle">' + ch.subtitle + '</p>' +
+      '</div>';
+
+    /* Interactive Controls Card */
+    html += '<div class="ctrl-card" id="ctrl-card"><div class="ctrl-title"><span>Interactive 3D Controls</span><span>Live</span></div></div>';
+
+    /* Novice Intuition */
+    html +=
+      '<div class="info-section">' +
+        '<div class="info-heading intuition">Novice Intuition (Plain English)</div>' +
+        '<div class="info-body">' + ch.intuition + '</div>' +
+      '</div>';
+
+    /* What Happens in run.c */
+    html +=
+      '<div class="info-section">' +
+        '<div class="info-heading runc">What Happens in run.c</div>' +
+        '<div class="info-body">' + ch.runc + '</div>' +
+      '</div>';
+
+    /* Why It's Fast */
+    var metricsHtml = ch.metrics.map(function (m) {
+      return '<div class="metric-box"><div class="metric-k">' + m.k + '</div><div class="metric-v">' + m.v + '</div></div>';
+    }).join("");
+
+    html +=
+      '<div class="info-section">' +
+        '<div class="info-heading fast">Why It Is Fast (Measured)</div>' +
+        '<div class="info-body">' + ch.fast + '</div>' +
+        '<div class="metric-grid">' + metricsHtml + '</div>' +
+      '</div>';
+
+    elDrawerScroll.innerHTML = html;
+    elDrawerScroll.scrollTop = 0;
+
+    /* Mount interactive control widgets */
+    var ctrlCard = document.getElementById("ctrl-card");
+    ch.controls.forEach(function (ctrl) {
+      if (ctrl.type === "segmented") {
+        var wrap = document.createElement("div");
+        wrap.innerHTML = '<div class="slider-head" style="margin-bottom:5px;"><span>' + ctrl.label + '</span></div>';
+        var grp = document.createElement("div");
+        grp.className = "seg-group";
+        var curVal = getNested(ctrl.key);
+        ctrl.options.forEach(function (opt) {
+          var b = document.createElement("button");
+          b.className = "seg-btn" + (curVal === opt.value ? " active" : "");
+          b.textContent = opt.label;
+          b.addEventListener("click", function () {
+            setNested(ctrl.key, opt.value);
+            Array.prototype.forEach.call(grp.children, function (c) { c.classList.remove("active"); });
+            b.classList.add("active");
+            renderTelemetry();
+          });
+          grp.appendChild(b);
+        });
+        wrap.appendChild(grp);
+        ctrlCard.appendChild(wrap);
+      } else if (ctrl.type === "slider") {
+        var cur = getNested(ctrl.key);
+        var row = document.createElement("div");
+        row.className = "slider-row";
+        var head = document.createElement("div");
+        head.className = "slider-head";
+        var valSpan = document.createElement("span");
+        valSpan.textContent = cur + (ctrl.suffix || "");
+        head.innerHTML = '<span>' + ctrl.label + '</span>';
+        head.appendChild(valSpan);
+
+        var inp = document.createElement("input");
+        inp.type = "range";
+        inp.min = ctrl.min;
+        inp.max = ctrl.max;
+        inp.step = ctrl.step;
+        inp.value = cur;
+        inp.addEventListener("input", function () {
+          var num = Number(inp.value);
+          setNested(ctrl.key, num);
+          valSpan.textContent = num + (ctrl.suffix || "");
+          renderTelemetry();
+        });
+        row.appendChild(head);
+        row.appendChild(inp);
+        ctrlCard.appendChild(row);
+      }
+    });
+  }
+
+  function selectChapter(idx) {
+    state.chapter = (idx + CHAPTERS.length) % CHAPTERS.length;
+    elCounter.textContent = (state.chapter + 1) + " / " + CHAPTERS.length;
+    clearScene();
+    if (state.useThree) {
+      BUILDERS[state.chapter]();
+    }
+    renderSidebar();
+    renderDrawer();
+    renderTelemetry();
+  }
+
+  function applyTheme(theme) {
+    state.theme = theme;
+    document.documentElement.setAttribute("data-theme", theme);
+    document.getElementById("btn-theme").textContent = theme === "dark" ? "Light" : "Dark";
+    if (state.useThree && scene) {
+      var dark = theme === "dark";
+      scene.fog.color.setHex(dark ? 0x070a10 : 0xeef2f6);
+      ambLight.intensity = dark ? 0.72 : 1.05;
+      scene.remove(gridHelper);
+      gridHelper.geometry.dispose();
+      gridHelper.material.dispose();
+      gridHelper = new THREE.GridHelper(34, 34, dark ? 0x1e293b : 0xcbd5e1, dark ? 0x0f172a : 0xe2e8f0);
+      gridHelper.position.y = -4.6;
+      scene.add(gridHelper);
+    }
+  }
+
+  /* =========================================================================
+     ANIMATION LOOP & LABEL PROJECTION
+     ========================================================================= */
+  let lastFrameTime = performance.now();
+
+  function animate(now) {
+    requestAnimationFrame(animate);
+    var dt = Math.min(0.05, (now - lastFrameTime) / 1000);
+    lastFrameTime = now;
+
+    if (state.playing) {
+      state.time += dt;
+    }
+
+    if (state.useThree) {
+      /* Smooth camera damping */
+      orbit.theta += (orbit.targetTheta - orbit.theta) * 0.1;
+      orbit.phi += (orbit.targetPhi - orbit.phi) * 0.1;
+      orbit.radius += (orbit.targetRadius - orbit.radius) * 0.1;
+      orbit.panY += (orbit.targetPanY - orbit.panY) * 0.1;
+
+      if (state.playing && !orbit.dragging) {
+        orbit.targetTheta += dt * 0.06;
+      }
+
+      camera.position.set(
+        orbit.radius * Math.sin(orbit.phi) * Math.sin(orbit.theta),
+        orbit.radius * Math.cos(orbit.phi) + orbit.panY,
+        orbit.radius * Math.sin(orbit.phi) * Math.cos(orbit.theta)
+      );
+      camera.lookAt(0, orbit.panY, 0);
+
+      if (activeUpdater) {
+        activeUpdater(state.time);
+      }
+
+      renderer.render(scene, camera);
+
+      /* Project 3D labels to 2D screen coords */
+      var w = elContainer.clientWidth;
+      var h = elContainer.clientHeight;
+      for (var i = 0; i < activeLabels.length; i++) {
+        var lbl = activeLabels[i];
+        var v = lbl.pos.clone().project(camera);
+        if (v.z > 1) {
+          lbl.el.style.opacity = "0";
+        } else {
+          var sx = (v.x * 0.5 + 0.5) * w;
+          var sy = (-v.y * 0.5 + 0.5) * h;
+          lbl.el.style.opacity = "1";
+          lbl.el.style.left = sx + "px";
+          lbl.el.style.top = sy + "px";
+        }
+      }
+    } else {
+      renderFallback2D(state.time);
+    }
+  }
+
+  function handleResize() {
+    if (state.useThree && renderer && camera) {
+      var w = elContainer.clientWidth;
+      var h = Math.max(1, elContainer.clientHeight);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    } else {
+      resizeFallback();
+    }
+  }
+
+  /* =========================================================================
+     EVENT BINDINGS & BOOTSTRAP
+     ========================================================================= */
+  document.getElementById("btn-prev").addEventListener("click", function () { selectChapter(state.chapter - 1); });
+  document.getElementById("btn-next").addEventListener("click", function () { selectChapter(state.chapter + 1); });
+  document.getElementById("btn-prev-foot").addEventListener("click", function () { selectChapter(state.chapter - 1); });
+  document.getElementById("btn-next-foot").addEventListener("click", function () { selectChapter(state.chapter + 1); });
+
+  document.getElementById("btn-play").addEventListener("click", function () {
+    state.playing = !state.playing;
+    document.getElementById("btn-play").textContent = state.playing ? "Pause" : "Play";
+  });
+
+  document.getElementById("btn-reset").addEventListener("click", function () {
+    selectChapter(state.chapter);
+  });
+
+  document.getElementById("btn-theme").addEventListener("click", function () {
+    applyTheme(state.theme === "dark" ? "light" : "dark");
+  });
+
+  document.getElementById("btn-sidebar").addEventListener("click", function () {
+    elSidebar.classList.toggle("collapsed");
+    setTimeout(handleResize, 240);
+  });
+
+  document.getElementById("btn-drawer").addEventListener("click", function () {
+    elDrawer.classList.toggle("collapsed");
+    setTimeout(handleResize, 240);
+  });
+
+  window.addEventListener("keydown", function (e) {
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+    if (e.key === "ArrowRight") {
+      selectChapter(state.chapter + 1);
+    } else if (e.key === "ArrowLeft") {
+      selectChapter(state.chapter - 1);
+    } else if (e.key === " ") {
+      e.preventDefault();
+      state.playing = !state.playing;
+      document.getElementById("btn-play").textContent = state.playing ? "Pause" : "Play";
+    }
+  });
+
+  window.addEventListener("resize", handleResize);
+
+  /* Collapse sidebar automatically on small screens */
+  if (window.innerWidth <= 820) {
+    elSidebar.classList.add("collapsed");
+  }
+
+  if (state.useThree) {
+    initThree();
+  } else {
+    initFallback2D();
+  }
+
+  selectChapter(0);
+  requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>
