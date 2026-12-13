@@ -383,7 +383,7 @@
     <button class="btn" id="btn-sidebar" title="Toggle Chapters">&#9776;</button>
     <div class="brand-logo">cw</div>
     <div class="brand-title">cwen 3D Visual Walkthrough</div>
-    <span class="brand-badge">Qwen3.8-27B | v0.1.0 -> v0.8.0</span>
+    <span class="brand-badge">Qwen3.8-27B | v0.1.0 -> v0.15.0</span>
   </div>
   <div class="top-controls">
     <button class="btn" id="btn-play" title="Play / Pause (Space)">Pause</button>
@@ -577,8 +577,8 @@
       category: "Core Math Kernel",
       title: "4. Inside the Quantized GEMV Kernel",
       subtitle: "How cwen unpacks 4-bit to 6-bit weights straight into CPU SIMD lanes and crushes Q6_K by 16.98x.",
-      intuition: "Matrix-vector multiplication (GEMV) is 95% of LLM inference. Weights are stored shrunk down to 4, 5, or 6 bits per number so they fit in RAM. In v0.1.0, unpacking each weight to 32-bit float wasted billions of CPU instructions. In v0.5.0, cwen quantizes the input vector once into Q8_K 256-weight integer superblocks and multiplies packed bytes directly inside integer SIMD instructions (vpmaddubsw / vpdpbusd), needing only ONE float FMA per 256 weights! Offline CWENR v4 sidecars also split scales and interleave paired matrices (gate+up, k+v) so one stream produces two outputs.",
-      runc: "<code>block_q4_0</code> (18 B/32w), <code>block_q4_1</code> (20 B), <code>block_q5_K</code> (176 B/256w), <code>block_q6_K</code> (210 B/256w), <code>T_Q4_0RSI</code> (CWENR v4 interleaved). Under <code>CWEN_FAST_INT8=1</code>, <code>quant_x_q8_k</code> feeds 256-weight integer dot products and 4-row Q4_0/Q4_1 blocking.",
+      intuition: "Matrix-vector multiplication (GEMV) is 95% of LLM inference. Weights are stored shrunk down to 4, 5, 6, or 8 bits per number so they fit in RAM. In v0.1.0, unpacking each weight to 32-bit float wasted billions of CPU instructions. Now cwen quantizes the input vector once into Q8_0/Q8_K integer blocks and multiplies packed bytes directly inside integer SIMD instructions (AVX2 vpmaddubsw or 512-bit AVX-512 VNNI vpdpbusd). Offline CWENR v5 sidecars sort tensors in forward-pass execution order (4 KiB page-aligned) and pack 100% of weight matrices into single-stream inline tiles (Q4_0R4, Q4_1R4, Q4_KR2, Q5_KR2, Q6_KRS, Q8_0R4) with zero inner-loop prefetchnta so Intel's hardware stream prefetcher runs uncontested.",
+      runc: "<code>block_q4_0r4</code> (72 B), <code>block_q4_1r4</code> (80 B), <code>block_q4_kr2</code> (296 B, Unsloth UD-Q4_K_XL), <code>block_q5_kr2</code> (360 B), <code>Q6_KRS</code> (pre-unpacked), <code>block_q8_0r4</code> (136 B, 0% overhead). <code>CWEN_DYNAMIC_INT8=1</code> keeps sensitive Q5_K/Q6_K/Q8_0 layers exact FP32.",
       fast: "Q6_K lm_head drops from 701.9 ms to 98.2 ms at B=1 and achieves 16.98x speedup at B=16 (10,997 -> 647.8 ms). Q5_K ssm_out drops 22.0 -> 3.76 ms. 4-row INT8 blocking adds +28-29% on ffn_gate and attn_qkv.",
       metrics: [
         { k: "Q6_K B=16 Speedup", v: "16.98x (647.8 ms)" },
@@ -856,8 +856,8 @@
       title: "11. Multi-Sequence Batching (-b B) & Lossless Speculative Decoding",
       subtitle: "Amortizing the 14.4 GiB weight sweep across B=8 sequences or 8 drafted tokens with bit-exact verification.",
       intuition: "Since reading 14.4 GiB of weights from RAM is the bottleneck, why only advance ONE token per trip? Multi-sequence batching (-b 8) loads each weight block ONCE and multiplies it against 8 conversations at once, boosting total output 5.34x! For a single user wanting faster latency, Speculative Decoding uses a tiny fast drafter (the model's own MTP blk.64 head, DFlash2, or N-gram history) to guess 8 tokens ahead, then verifies all 8 in one batched sweep. Accepted tokens are mathematically identical to serial decode; rejected tails rewind cleanly with zero-GEMV gdn_replay_prefix, and DSpark trims draft depth on hard prose.",
-      runc: "<code>-b B</code> / <code>CWEN_BATCH=B</code> uses 2-row x B-col unpack-once <code>gemvb</code> with shared-prefix prefill. Speculative decode verifies via <code>gemvb</code>, rolls back GDN via zero-GEMV <code>gdn_replay_prefix</code>, and trims draft length with <code>CWEN_DSPARK_MIN_SURV</code>.",
-      fast: "Batching reaches 1.138 agg tok/s at B=8 (5.34x vs v0.1.0, 100% bit-exact). Speculative decode delivers 1.4-3.6x (N-gram), 1.08-1.37x (MTP, zero sidecar), and 1.66x wall (DFlash2, 5-6 tokens kept/cycle).",
+      runc: "<code>-b B</code> / <code>CWEN_BATCH=B</code> uses 4-row/2-row x B-col unpack-once <code>gemvb</code> (up to <code>95.7 GF/s</code> on <code>Q4_0R4</code>, <code>95.5 GF/s</code> on <code>Q4_1R4</code>, <code>88.2 GF/s</code> on <code>Q8_0R4</code>) with shared-prefix prefill. Speculative decode verifies via <code>gemvb</code>, rolls back GDN via zero-GEMV <code>gdn_replay_prefix</code>, trims draft length with <code>CWEN_DSPARK_MIN_SURV</code>, and accelerates draft <code>lm_head</code> by 7.52x via lossless FR-Spec <code>CWEN_SPEC_TOPV=32768</code>.",
+      fast: "Batching reaches 95.7 GF/s on 2 AVX2 cores (0.00e+00 bit-exact vs B=1) and 1.138 agg tok/s at B=8. FR-Spec cuts draft lm_head from 261 -> 34.7 ms (7.52x) while target verification remains 100% full-vocab lossless.",
       metrics: [
         { k: "B=8 Agg Throughput", v: "1.138 tok/s (5.34x)" },
         { k: "B=8 Stream RSS", v: "698.9 MiB (-64.5%)" },
@@ -899,19 +899,19 @@
     {
       id: "bench",
       short: "Live Benchmarks",
-      sub: "v0.1.0 -> v0.8.0 Explorer",
-      version: "v0.1.0 -> v0.8.0",
+      sub: "v0.1.0 -> v0.15.0 Explorer",
+      version: "v0.1.0 -> v0.15.0",
       category: "Measured Proof",
-      title: "12. Live Benchmarks Explorer (v0.1.0 -> v0.8.0)",
-      subtitle: "Interactive 3D comparison of every verified milestone: throughput, Peak RSS, Callgrind cache profile, and 1 -> 100B kernels.",
-      intuition: "Every optimization in cwen is verified against bit-exact golden outputs and measured on full 27B geometry. Use the 4 metric tabs above to inspect how each release transformed the engine: aggregate throughput jumped 5.34x, Peak RSS shrank 92.8% down to 141.3 MiB, Valgrind Callgrind recorded 84.3% fewer instructions and 45.3% fewer L1d misses, and the 1 -> 100B microbenchmark reached 23.57 GF/s (0.098 cycles/op) on Q6_K while pointing directly to AVX2 double rmsnorm for v0.8.0.",
+      title: "12. Live Benchmarks Explorer (v0.1.0 -> v0.15.0)",
+      subtitle: "Interactive 3D comparison of every verified milestone: throughput, Peak RSS (-94.0%), Callgrind (-87.4% Ir), and 95.7 GF/s CWENR v5.",
+      intuition: "Every optimization in cwen is verified against bit-exact golden outputs and measured on full 27B geometry. Peak RSS shrank 94.0% down to 117.2 MiB (streaming + DAMP), Valgrind Callgrind recorded 87.4% fewer instructions (389.6M -> 49.1M Ir, 7.93x fewer) and 48.9% fewer L1d misses, CWENR v5 unpack-once B=8 kernels hit 95.7 GF/s on 2 AVX2 cores (Q4_0R4/Q4_1R4/Q8_0R4) with 72 native 512-bit AVX-512 VNNI vpdpbusd instructions, and lossless FR-Spec cuts draft lm_head latency by 7.52x.",
       runc: "Verified via <code>make verify</code>, <code>make verify-e2e</code>, <code>tools/test_speed_gates.sh</code>, Valgrind Callgrind (<code>--cache-sim=yes</code>), and the <code>1 -&gt; 100B</code> per-function harness on 2-vCPU Xeon AVX2 + Zen 5 AVX-512.",
       fast: "Zero compiler warnings, reproducible byte-identical binaries, and lossless token output across serial, batched, and speculative decoding.",
       metrics: [
-        { k: "Peak Agg tok/s", v: "1.138 (5.34x)" },
-        { k: "Min Peak RSS", v: "141.3 MiB (-92.8%)" },
-        { k: "Callgrind Ir", v: "-84.3% (6.39x)" },
-        { k: "Q6_K B=16", v: "16.98x faster" }
+        { k: "CWENR v5 B=8", v: "95.7 GF/s (2T AVX2)" },
+        { k: "Min Peak RSS", v: "117.2 MiB (-94.0%)" },
+        { k: "Callgrind Ir", v: "-87.4% (7.93x)" },
+        { k: "FR-Spec Draft", v: "7.52x lm_head" }
       ],
       controls: [
         {

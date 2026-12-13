@@ -37,7 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
-from gguf_util import GGUF, QK4, QK_K, T_Q4_0, T_Q4_1, T_Q4_K, T_Q5_K, T_Q6_K
+from gguf_util import GGUF, QK4, QK_K, T_Q4_0, T_Q4_1, T_Q4_K, T_Q5_K, T_Q6_K, T_Q8_0
 
 MAGIC = b"CWENR001"
 ENT_SIZE = 128
@@ -49,6 +49,7 @@ F_Q41_PACK4 = 4
 F_Q6K_SPLIT = 5
 F_Q4K_PACK2 = 6
 F_Q5K_PACK2 = 7
+F_Q8_PACK4 = 8
 STAMP_TAG = 0x4E455743  # b"CWEN"; pairs with CWENR_STAMP_TAG in run.c
 
 # (primary_suffix, partner_suffix): primary written first as IL_A
@@ -150,6 +151,16 @@ def pack_v5_q41_pack4(raw: memoryview, ne0: int, ne1: int) -> tuple[bytes, bytes
     out = np.empty((ne1 // 4, nb, 80), dtype=np.uint8)
     out[:, :, 0:16] = src[:, :, :, 0:4].transpose(0, 2, 1, 3).reshape(ne1 // 4, nb, 16)
     out[:, :, 16:80] = src[:, :, :, 4:20].transpose(0, 2, 1, 3).reshape(ne1 // 4, nb, 64)
+    return out.reshape(-1).tobytes(), b""
+
+
+def pack_v5_q80_pack4(raw: memoryview, ne0: int, ne1: int) -> tuple[bytes, bytes]:
+    """4-row single-stream inline Q8_0: [ne1/4][nb] of 136B {f16 d[4], i8 qs[128]}."""
+    nb = ne0 // QK4
+    src = np.frombuffer(raw, dtype=np.uint8).reshape(ne1 // 4, 4, nb, 34)
+    out = np.empty((ne1 // 4, nb, 136), dtype=np.uint8)
+    out[:, :, 0:8] = src[:, :, :, 0:2].transpose(0, 2, 1, 3).reshape(ne1 // 4, nb, 8)
+    out[:, :, 8:136] = src[:, :, :, 2:34].transpose(0, 2, 1, 3).reshape(ne1 // 4, nb, 128)
     return out.reshape(-1).tobytes(), b""
 
 
@@ -274,6 +285,10 @@ def build_plan(tensors: list, ver: int) -> list[dict]:
                 if (t.ne0 % QK_K) == 0:
                     plans.append({"kind": "q6k_split", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
                     used.add(name)
+            elif ver >= 5 and t.typ == T_Q8_0:
+                if (t.ne0 % QK4) == 0 and (t.ne1 % 4) == 0:
+                    plans.append({"kind": "q80_pack4", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
+                    used.add(name)
     else:
         for name, t in tensors:
             if t.typ != T_Q4_0 or (t.ne0 % QK4):
@@ -313,7 +328,7 @@ def main() -> int:
 
     print(f"open {args.gguf}  -> CWENR v{ver}", flush=True)
     g = GGUF.open(args.gguf)
-    want_types = (T_Q4_0, T_Q4_1, T_Q4_K, T_Q5_K, T_Q6_K) if ver >= 5 else (T_Q4_0,)
+    want_types = (T_Q4_0, T_Q4_1, T_Q4_K, T_Q5_K, T_Q6_K, T_Q8_0) if ver >= 5 else (T_Q4_0,)
     cand = [(n, t) for n, t in g.tensors.items() if t.typ in want_types]
     cand.sort(key=exec_sort_key if ver >= 5 else (lambda x: x[0]))
     print(f"repackable tensors: {len(cand)}", flush=True)
@@ -392,6 +407,14 @@ def main() -> int:
             off += sc_nb
             entries.append((pl["name"], ne0, ne1, qs_off, sc_off, F_Q6K_SPLIT, T_Q6_K, pl, False, qs_nb, sc_nb))
             total += qs_nb + sc_nb
+        elif kind == "q80_pack4":
+            nblk = (ne0 // QK4) * ne1
+            qs_nb, sc_nb = nblk * 34, 0
+            off = align_up(off, align)
+            qs_off = off
+            off += qs_nb
+            entries.append((pl["name"], ne0, ne1, qs_off, 0, F_Q8_PACK4, T_Q8_0, pl, False, qs_nb, sc_nb))
+            total += qs_nb
         else:
             nblk = (ne0 // QK4) * ne1
             qs_nb, sc_nb = nblk * 16, nblk * 2
@@ -461,6 +484,8 @@ def main() -> int:
                         qs, sc = pack_v5_q5k_pack2(pl["t"].data, ne0, ne1)
                     elif flags == F_Q6K_SPLIT:
                         qs, sc = pack_v5_q6k_split(pl["t"].data, ne0, ne1)
+                    elif flags == F_Q8_PACK4:
+                        qs, sc = pack_v5_q80_pack4(pl["t"].data, ne0, ne1)
                     else:
                         t = pl["t"] if pl["kind"] == "solo" else pl["ta"]
                         qs, sc = pack_v3_tensor(t.data, ne0, ne1)

@@ -206,6 +206,12 @@ Auditing `maci0/cachelm` exposed five direct cache-hierarchy optimizations for `
        - **`Ir`: `389.62M -> 49.14M` (-87.4%, 7.93x fewer CPU instructions!)**
        - **`Dr`: `135.09M -> 44.30M` (-67.2%, 3.05x fewer data reads!)**
        - **`D1mr`: `2.66M -> 1.36M` (-48.9%, 1.96x fewer L1d cache read misses!)**
+  8. **Shipped in `v0.15.0` (CWENR v5 `Q8_0R4` + FR-Spec `CWEN_SPEC_TOPV` + 3D Walkthrough Refresh):**
+     - Added `block_q8_0r4` (`136 B`, 0% size overhead, `CWENR_F_Q8_PACK4=8`) for Unsloth Dynamic 3.1 `Q8_0` sensitive layers (kept exact FP32 under `CWEN_DYNAMIC_INT8=1`, plus exact `int8 x int8` AVX2 `sign_epi8` + 512-bit AVX-512 VNNI + unpack-once 4-row x B-col `gemvb`):
+       - `Q8_0 (5120x5120)`: GGUF FP32 `2.03 ms` -> **`Q8_0R4` FP32 `1.82 ms` (1.12x)** -> **`Q8_0R4` INT8 `B=1` `1.24 ms` (`42.3 GF/s`, 1.64x)** -> **`Q8_0R4` INT8 `B=8` `4.76 ms` (`0.59 ms/tok`, `88.2 GF/s`, 2.08x, `0.00e+00` vs `B=1`)**.
+     - Added opt-in lossless **FR-Spec `CWEN_SPEC_TOPV=N`** draft `lm_head` masking (`dflash_draft` & `mtp_draft`, `docs/assets/v0150_q8r4_frspec.svg`):
+       - `Q6_KRS` `lm_head` (`248320x5120`) `B=1`: `64.30 ms` -> `top64K` **`20.46 ms` (3.14x)** -> `top32K` **`9.14 ms` (7.03x, `0.00e+00`)**.
+       - `Q6_KRS` `lm_head` (`248320x5120`) `B=8`: `261.11 ms` -> `top32K` **`34.73 ms` (7.52x, saving `226 ms` per draft round)** while keeping target verification 100% full-vocab lossless.
 
 
 
