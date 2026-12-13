@@ -190,5 +190,10 @@ Auditing `maci0/cachelm` exposed five direct cache-hierarchy optimizations for `
        - `Q4_K (10240x5120, attn_qkv)` INT8: `2.95 ms` (`10.0 GB/s`) -> **`Q4_KR2 = 2.11 ms`** (**`14.0 GB/s`**, **1.40x**, `0.00e+00` bit-exact)
        - `Q4_K (5120x17408, ffn_down)` FP32: `10.12 ms` (`5.0 GB/s`) -> **`Q4_KR2 = 7.77 ms`** (`6.4 GB/s`, **1.30x**, `0.00e+00` bit-exact)
        - `Q4_K (5120x17408, ffn_down)` INT8: `4.82 ms` (`10.4 GB/s`) -> **`Q4_KR2 = 3.98 ms`** (**`12.6 GB/s`**, **1.21x**, `0.00e+00` bit-exact)
+  5. **Shipped in `v0.12.0` (`Q5_KR2` + Unpack-Once 2-Row x B-Col `gemvb`):** Completed **100% CWENR v5 coverage** across all quantized weight matrices (`Q4_0R4`, `Q4_0RSI`, `Q4_1R4`, `Q4_KR2`, `Q5_KR2`, `Q6_KRS`). `block_q5_kr2` (`360 B`, +2.3% size) repacks all 48 `ssm_out` layers (and Unsloth `Q5_K` layers) into a single sequential stream with pre-unpacked 6-bit scales/mins, and unpack-once 2-row x B-col `gemvb` eliminates redundant weight reads/unpacks across `B <= 8` batched decode and speculative verification (`docs/assets/v0120_q5kr2_bcol.svg`):
+     - `Q5_K (5120x6144, ssm_out)` B=1 FP32: `4.92 ms` -> **`Q5_KR2 = 3.38 ms`** (**1.45x**, also speeds up `CWEN_DYNAMIC_INT8=1`)
+     - `Q5_K (5120x6144, ssm_out)` B=1 INT8: `3.83 ms` -> **`Q5_KR2 = 1.40 ms`** (**2.73x**, `0.00e+00` bit-exact)
+     - Unpack-once `B=8` `gemvb` (2T AVX2): **`Q6_KRS = 71.7 GF/s`** (`1.46 ms/tok`, **2.40x agg**, `0.00e+00` vs `B=1`), **`Q4_KR2 = 51.6 GF/s`**, **`Q5_KR2 = 51.5 GF/s`**.
+
 
 

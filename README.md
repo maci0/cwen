@@ -134,6 +134,10 @@ Acceptance is precision-sensitive: drafter weights want **Q8_0 or better**
 | 1,048,576 (1M YaRN 4x) | `CWEN_KV_BUDGET=4096` (DeltaS) | **55.3 ms** | **0.13 GiB** | **354x faster**, **117.2 MiB** total 27B RSS w/ `STREAM+DAMP` |
 
 <div align="center">
+<img src="docs/assets/v0120_q5kr2_bcol.svg" width="820" />
+</div>
+<br/>
+<div align="center">
 <img src="docs/assets/v0110_q4k_unsloth.svg" width="820" />
 </div>
 <br/>

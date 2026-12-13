@@ -37,7 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
-from gguf_util import GGUF, QK4, QK_K, T_Q4_0, T_Q4_1, T_Q4_K, T_Q6_K
+from gguf_util import GGUF, QK4, QK_K, T_Q4_0, T_Q4_1, T_Q4_K, T_Q5_K, T_Q6_K
 
 MAGIC = b"CWENR001"
 ENT_SIZE = 128
@@ -48,6 +48,7 @@ F_PACK4 = 3
 F_Q41_PACK4 = 4
 F_Q6K_SPLIT = 5
 F_Q4K_PACK2 = 6
+F_Q5K_PACK2 = 7
 STAMP_TAG = 0x4E455743  # b"CWEN"; pairs with CWENR_STAMP_TAG in run.c
 
 # (primary_suffix, partner_suffix): primary written first as IL_A
@@ -172,6 +173,27 @@ def pack_v5_q4k_pack2(raw: memoryview, ne0: int, ne1: int) -> tuple[bytes, bytes
     return out.reshape(-1).tobytes(), b""
 
 
+def pack_v5_q5k_pack2(raw: memoryview, ne0: int, ne1: int) -> tuple[bytes, bytes]:
+    """2-row single-stream inline Q5_K (360B): pre-unpacks 6-bit scales[12] into sc[2][8], mn[2][8]."""
+    nbk = ne0 // QK_K
+    src = np.frombuffer(raw, dtype=np.uint8).reshape(ne1 // 2, 2, nbk, 176)
+    out = np.empty((ne1 // 2, nbk, 360), dtype=np.uint8)
+    out[:, :, 0:4] = src[:, :, :, 0:2].transpose(0, 2, 1, 3).reshape(ne1 // 2, nbk, 4)
+    out[:, :, 4:8] = src[:, :, :, 2:4].transpose(0, 2, 1, 3).reshape(ne1 // 2, nbk, 4)
+    s12 = src[:, :, :, 4:16].transpose(0, 2, 1, 3)  # [ne1/2, nbk, 2, 12]
+    sc = np.empty((ne1 // 2, nbk, 2, 8), dtype=np.uint8)
+    mn = np.empty((ne1 // 2, nbk, 2, 8), dtype=np.uint8)
+    sc[:, :, :, 0:4] = s12[:, :, :, 0:4] & 0x3F
+    mn[:, :, :, 0:4] = s12[:, :, :, 4:8] & 0x3F
+    sc[:, :, :, 4:8] = (s12[:, :, :, 8:12] & 0x0F) | ((s12[:, :, :, 0:4] >> 6) << 4)
+    mn[:, :, :, 4:8] = (s12[:, :, :, 8:12] >> 4) | ((s12[:, :, :, 4:8] >> 6) << 4)
+    out[:, :, 8:24] = sc.reshape(ne1 // 2, nbk, 16)
+    out[:, :, 24:40] = mn.reshape(ne1 // 2, nbk, 16)
+    out[:, :, 40:104] = src[:, :, :, 16:48].transpose(0, 2, 1, 3).reshape(ne1 // 2, nbk, 64)
+    out[:, :, 104:360] = src[:, :, :, 48:176].transpose(0, 2, 1, 3).reshape(ne1 // 2, nbk, 256)
+    return out.reshape(-1).tobytes(), b""
+
+
 def pack_v5_q6k_split(raw: memoryview, ne0: int, ne1: int) -> tuple[bytes, bytes]:
     """Pre-unpack Q6_K ql+qh into linear uint8 qs[ne1][nbk][256] (0..63) + 20B sc sidecar."""
     nbk = ne0 // QK_K
@@ -244,6 +266,10 @@ def build_plan(tensors: list, ver: int) -> list[dict]:
                 if (t.ne0 % QK_K) == 0 and (t.ne1 % 2) == 0:
                     plans.append({"kind": "q4k_pack2", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
                     used.add(name)
+            elif ver >= 5 and t.typ == T_Q5_K:
+                if (t.ne0 % QK_K) == 0 and (t.ne1 % 2) == 0:
+                    plans.append({"kind": "q5k_pack2", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
+                    used.add(name)
             elif ver >= 5 and t.typ == T_Q6_K:
                 if (t.ne0 % QK_K) == 0:
                     plans.append({"kind": "q6k_split", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
@@ -287,7 +313,7 @@ def main() -> int:
 
     print(f"open {args.gguf}  -> CWENR v{ver}", flush=True)
     g = GGUF.open(args.gguf)
-    want_types = (T_Q4_0, T_Q4_1, T_Q4_K, T_Q6_K) if ver >= 5 else (T_Q4_0,)
+    want_types = (T_Q4_0, T_Q4_1, T_Q4_K, T_Q5_K, T_Q6_K) if ver >= 5 else (T_Q4_0,)
     cand = [(n, t) for n, t in g.tensors.items() if t.typ in want_types]
     cand.sort(key=exec_sort_key if ver >= 5 else (lambda x: x[0]))
     print(f"repackable tensors: {len(cand)}", flush=True)
@@ -346,6 +372,14 @@ def main() -> int:
             qs_off = off
             off += qs_nb
             entries.append((pl["name"], ne0, ne1, qs_off, 0, F_Q4K_PACK2, T_Q4_K, pl, False, qs_nb, sc_nb))
+            total += qs_nb
+        elif kind == "q5k_pack2":
+            nbk = (ne0 // QK_K) * (ne1 // 2)
+            qs_nb, sc_nb = nbk * 360, 0
+            off = align_up(off, align)
+            qs_off = off
+            off += qs_nb
+            entries.append((pl["name"], ne0, ne1, qs_off, 0, F_Q5K_PACK2, T_Q5_K, pl, False, qs_nb, sc_nb))
             total += qs_nb
         elif kind == "q6k_split":
             nbk = (ne0 // QK_K) * ne1
@@ -423,6 +457,8 @@ def main() -> int:
                         qs, sc = pack_v5_q41_pack4(pl["t"].data, ne0, ne1)
                     elif flags == F_Q4K_PACK2:
                         qs, sc = pack_v5_q4k_pack2(pl["t"].data, ne0, ne1)
+                    elif flags == F_Q5K_PACK2:
+                        qs, sc = pack_v5_q5k_pack2(pl["t"].data, ne0, ne1)
                     elif flags == F_Q6K_SPLIT:
                         qs, sc = pack_v5_q6k_split(pl["t"].data, ne0, ne1)
                     else:
