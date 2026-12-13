@@ -139,9 +139,9 @@ Acceptance is precision-sensitive: drafter weights want **Q8_0 or better**
 <img src="docs/assets/block_ceiling.svg" width="400" />
 </div>
 
-Runtime optimization knobs (`v0.7.0`): `-b B` / `CWEN_BATCH=B` (multi-sequence batching `B=1..8`, **5.34x** agg `tok/s`), `CWEN_STREAM=1` (**141-144 MiB** 27B Peak RSS), `CWEN_SREC_F16=1` (FP16 GDN state), `CWEN_KV_Q8=1` (lazy Q8_0 KV with `pos < 4` FP16 sink protection), `CWEN_FAST_INT8=1` (`Q8_K` superblock + 4-row INT8 SIMD), `CWEN_ACT_SPARSITY=<f>` (hoisted `BlockMask` activation sparsity, +48% on sparse `Q4_1`), `CWEN_PIN_CORES=1` (dynamic sysfs physical-core pinning), `CWEN_DSPARK_MIN_SURV=<f>` (confidence-scheduled spec draft trimming).
+Runtime optimization knobs (`v0.8.0`): `-b B` / `CWEN_BATCH=B` (multi-sequence batching `B=1..8`, **5.34x** agg `tok/s`), `CWEN_STREAM=1` (**141-144 MiB** 27B Peak RSS), `CWEN_SREC_F16=1` (FP16 GDN state), `CWEN_KV_Q8=1` (lazy Q8_0 KV with `pos < 4` FP16 sink protection), `CWEN_KV_PQ4=1` (asymmetric `Q8_0` K + 4.5 bpe Givens-rotated `PlanarQuant` V), `CWEN_FAST_INT8=1` (`Q8_K` superblock + 4-row INT8 SIMD), `CWEN_ACT_SPARSITY=<f>` (hoisted `BlockMask` activation sparsity), `CWEN_PIN_CORES=1` (sysfs physical-core pinning), `CWEN_DSPARK_MIN_SURV=<f>` (DSpark draft trimming).
 
-Full numbers, Callgrind FlameGraphs (`docs/assets/flamegraph_v010.svg` vs `flamegraph_v070.svg`), and research log: [docs/DESIGN.md](docs/DESIGN.md) and [docs/RESEARCH_NOTES.md](docs/RESEARCH_NOTES.md).
+Interactive website & 3D visual walkthrough: **[maci0.github.io/cwen](https://maci0.github.io/cwen/)** ([3D Walkthrough](https://maci0.github.io/cwen/visual-walkthrough/)) · [docs/DESIGN.md](docs/DESIGN.md) · [docs/RESEARCH_NOTES.md](docs/RESEARCH_NOTES.md) · Callgrind FlameGraphs (`docs/assets/flamegraph_v010.svg` vs `flamegraph_v080.svg`).
 
 ## Repository map
 
