@@ -200,6 +200,12 @@ Auditing `maci0/cachelm` exposed five direct cache-hierarchy optimizations for `
        - `Q4_1R4 (5120x17408, ffn_down)` INT8: `B=1 3.79 ms (47.0 GF/s)` -> `B=4 8.27 ms (86.2 GF/s, 1.83x)` -> **`B=8 14.93 ms (1.87 ms/tok, 95.5 GF/s, 2.03x, 0.00e+00 vs B=1)`**
      - Fused CWENR v5 single-region layer dispatch (`mlp_down_omp`, `mlp`, `layer_linear`, `layer_full`) for `T_Q4_0R4`, `T_Q4_1R4`, `T_Q4_KR2`, `T_Q5_KR2`, and `T_Q4_K`:
        - `mlp_down` (`Q4_1R4`, `5120x17408`, all 64 layers): `v0.12.0` scalar fallback `44.09 ms` -> **`v0.13.0` fused FP32 exact `6.31 ms` (6.99x)** -> **`v0.13.0` fused INT8 `3.85 ms` (11.44x, saving ~2.58 s/tok across 64 layers)**!
+  7. **Shipped in `v0.14.0` (Native 512-bit AVX-512 VNNI + Callgrind `-87.4% Ir` Refresh):**
+     - Added true 512-bit ZMM `_mm512_dpbusd_epi32` fast paths (64 weights per instruction) across all five CWENR v5 INT8 kernels (`dot_q4_0r4_4row_q8`, `dot_q4_1r4_4row_q8`, `dot_q4_kr2_2row_q8k`, `dot_q5_kr2_2row_q8k`, `dot_q6_krs_2row_q8k`), emitting **72 native ZMM `vpdpbusd`** instructions under `-DCWEN_AVX512 -Werror`.
+     - Valgrind Callgrind (`--cache-sim=yes`, identical 97M-op multi-kernel workload) dropped to a new all-time low (`docs/assets/v0140_callgrind_vnni.svg`, `docs/assets/flamegraph_v0140.svg`):
+       - **`Ir`: `389.62M -> 49.14M` (-87.4%, 7.93x fewer CPU instructions!)**
+       - **`Dr`: `135.09M -> 44.30M` (-67.2%, 3.05x fewer data reads!)**
+       - **`D1mr`: `2.66M -> 1.36M` (-48.9%, 1.96x fewer L1d cache read misses!)**
 
 
 

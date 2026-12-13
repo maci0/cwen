@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 420" width="920" height="420" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+  <defs>
+    <linearGradient id="bg14" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="gRed" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ef4444"/><stop offset="100%" stop-color="#f87171"/>
+    </linearGradient>
+    <linearGradient id="gBlue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3b82f6"/><stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="gGreen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/><stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="gAmber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b"/><stop offset="100%" stop-color="#fbbf24"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="920" height="420" rx="14" fill="url(#bg14)" stroke="#30363d" stroke-width="1.2"/>
+
+  <!-- Header -->
+  <text x="28" y="36" fill="#f8fafc" font-size="18" font-weight="700">CWEN v0.14.0: Callgrind -87.4% Instructions (7.93x) + Native 512-bit AVX-512 VNNI</text>
+  <text x="28" y="56" fill="#94a3b8" font-size="12">Valgrind Callgrind (--cache-sim=yes) on identical 97M-op multi-kernel workload | 72 native ZMM vpdpbusd ops emitted</text>
+
+  <!-- Panel A: Callgrind Ir Progression -->
+  <rect x="24" y="74" width="430" height="320" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="40" y="98" fill="#e2e8f0" font-size="14" font-weight="700">A. Callgrind Instruction Fetches (Ir, lower is better)</text>
+  <text x="40" y="114" fill="#94a3b8" font-size="11">Exact same 97M FLOPs across all 15 hot kernels (v0.1.0 to v0.14.0)</text>
+
+  <text x="40" y="146" fill="#f87171" font-size="12" font-weight="600">v0.1.0 Baseline (GGUF)</text>
+  <rect x="40" y="153" width="380" height="22" rx="4" fill="url(#gRed)"/>
+  <text x="50" y="168" fill="#fff" font-size="11.5" font-weight="700">389.62M Ir (1.00x baseline)</text>
+
+  <text x="40" y="198" fill="#94a3b8" font-size="12" font-weight="600">v0.7.0 (INT8 + Q8_K + cachelm)</text>
+  <rect x="40" y="205" width="60" height="22" rx="4" fill="#475569"/>
+  <text x="108" y="220" fill="#e2e8f0" font-size="11.5" font-weight="600">61.02M Ir (-84.3%, 6.39x)</text>
+
+  <text x="40" y="250" fill="#38bdf8" font-size="12" font-weight="600">v0.8.0 (Vec double norms + fast RoPE)</text>
+  <rect x="40" y="257" width="58" height="22" rx="4" fill="url(#gBlue)"/>
+  <text x="106" y="272" fill="#38bdf8" font-size="11.5" font-weight="600">59.55M Ir (-84.7%, 6.54x)</text>
+
+  <text x="40" y="302" fill="#34d399" font-size="12" font-weight="700">v0.14.0 (CWENR v5 + Unpack-Once B-Col)</text>
+  <rect x="40" y="309" width="48" height="24" rx="4" fill="url(#gGreen)"/>
+  <text x="96" y="325" fill="#34d399" font-size="12" font-weight="700">49.14M Ir (-87.4%, 7.93x fewer!)</text>
+
+  <text x="40" y="362" fill="#94a3b8" font-size="11">Data Reads (Dr): 135.09M -> 44.30M (-67.2%, 3.05x fewer)</text>
+  <text x="40" y="378" fill="#94a3b8" font-size="11">L1d Read Misses (D1mr): 2.66M -> 1.36M (-48.9%, 1.96x fewer)</text>
+
+  <!-- Panel B: Native 512-bit AVX-512 VNNI Coverage -->
+  <rect x="466" y="74" width="430" height="320" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="482" y="98" fill="#e2e8f0" font-size="14" font-weight="700">B. Native 512-bit AVX-512 VNNI (ZMM vpdpbusd)</text>
+  <text x="482" y="114" fill="#94a3b8" font-size="11">64 weights per vpdpbusd instruction (2x AVX2 width, -DCWEN_AVX512)</text>
+
+  <rect x="482" y="132" width="398" height="44" rx="7" fill="#0f172a" stroke="#1e293b"/>
+  <text x="496" y="150" fill="#34d399" font-size="12" font-weight="700">Q4_0R4 &amp; Q4_1R4 (dot_q4_*r4_4row_q8)</text>
+  <text x="496" y="167" fill="#cbd5e1" font-size="11">2-block unrolled 512-bit ZMM vpdpbusd (64 weights/row/iter)</text>
+
+  <rect x="482" y="186" width="398" height="44" rx="7" fill="#0f172a" stroke="#1e293b"/>
+  <text x="496" y="204" fill="#38bdf8" font-size="12" font-weight="700">Q4_KR2 &amp; Q5_KR2 (dot_q{4,5}_kr2_2row_q8k)</text>
+  <text x="496" y="221" fill="#cbd5e1" font-size="11">4 ZMM vpdpbusd per 256-weight superblock (lo+hi nibble fused)</text>
+
+  <rect x="482" y="240" width="398" height="44" rx="7" fill="#0f172a" stroke="#1e293b"/>
+  <text x="496" y="258" fill="#fbbf24" font-size="12" font-weight="700">Q6_KRS (dot_q6_krs_2row_q8k)</text>
+  <text x="496" y="275" fill="#cbd5e1" font-size="11">Direct 64B ZMM loads + 4 vpdpbusd/superblock (zero unpack!)</text>
+
+  <rect x="482" y="296" width="398" height="84" rx="8" fill="#0b1f1a" stroke="#10b981" stroke-width="1"/>
+  <text x="496" y="318" fill="#34d399" font-size="12.5" font-weight="700">Verified Codegen &amp; FlameGraph</text>
+  <text x="496" y="338" fill="#e2e8f0" font-size="11">72 native 512-bit vpdpbusd %zmm instructions emitted (-Werror)</text>
+  <text x="496" y="355" fill="#94a3b8" font-size="11">Full Callgrind FlameGraph: docs/assets/flamegraph_v0140.svg</text>
+  <text x="496" y="371" fill="#94a3b8" font-size="11">100% CWENR v5 coverage: Q4_0R4, Q4_1R4, Q4_KR2, Q5_KR2, Q6_KRS</text>
+</svg>
