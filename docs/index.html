@@ -121,23 +121,23 @@
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="./visual-walkthrough/">Open Fullscreen 3D Walkthrough (Three.js)</a>
-        <a class="btn btn-secondary" href="https://github.com/maci0/cwen/releases">Releases (v0.11.0)</a>
+        <a class="btn btn-secondary" href="https://github.com/maci0/cwen/releases">Releases (v0.12.0)</a>
         <a class="btn btn-secondary" href="https://github.com/maci0/cwen/blob/main/docs/DESIGN.md">Architecture Docs</a>
       </div>
     </section>
 
     <section class="stats">
       <div class="stat">
-        <div class="stat-num">5.34x</div>
-        <div class="stat-lbl">Aggregate 27B decode throughput (<code>-b 8</code>: 0.213 -> 1.138 tok/s on 2 AVX2 cores)</div>
+        <div class="stat-num">71.7 GF/s</div>
+        <div class="stat-lbl">CWENR v5 unpack-once <code>B=8</code> on 2 AVX2 cores (<code>Q6_KRS</code> 71.7, <code>Q4_KR2</code> 51.6, <code>Q5_KR2</code> 51.5 GF/s)</div>
       </div>
       <div class="stat">
         <div class="stat-num green">-94.0% RSS</div>
         <div class="stat-lbl">Full 27B Peak RSS: 1,969 MiB -> 117.2 MiB via <code>CWEN_STREAM=1</code> + <code>CWEN_SREC_DAMP=1</code></div>
       </div>
       <div class="stat">
-        <div class="stat-num green">14.0 GB/s</div>
-        <div class="stat-lbl">CWENR v5 <code>Q4_KR2</code> (1.40x vs native <code>Q4_K</code>, Unsloth <code>UD-Q4_K_XL</code> ready) &amp; <code>Q6_KRS</code> (1.57x)</div>
+        <div class="stat-num green">2.73x Q5K</div>
+        <div class="stat-lbl">CWENR v5 100% coverage: <code>Q5_KR2</code> 2.73x INT8 / 1.45x FP32, <code>Q4_KR2</code> 14.0 GB/s (Unsloth ready)</div>
       </div>
       <div class="stat">
         <div class="stat-num amber">1M YaRN</div>
@@ -156,11 +156,15 @@
     </section>
 
     <section id="benchmarks">
-      <h2>Measured Benchmarks (v0.1.0 to v0.11.0)</h2>
+      <h2>Measured Benchmarks (v0.1.0 to v0.12.0)</h2>
       <p class="section-sub">
         All benchmarks measured at full 27B geometry (64 layers, 48 GDN + 16 Full Attn, AVX2+FMA+F16C) with bit-exact token verification.
       </p>
       <div class="chart-grid">
+        <div class="chart-card wide">
+          <h3>CWENR v5 Q5_KR2 (48L ssm_out) &amp; Unpack-Once B=8 Batched Throughput</h3>
+          <img src="assets/v0120_q5kr2_bcol.svg" alt="CWENR v5 Q5_KR2 and B=8 unpack-once benchmark" />
+        </div>
         <div class="chart-card wide">
           <h3>Native GGML Q4_K vs CWENR v5 Q4_KR2 (Unsloth UD-Q4_K_XL Shapes)</h3>
           <img src="assets/v0110_q4k_unsloth.svg" alt="Native Q4_K vs CWENR v5 Q4_KR2 benchmark" />
