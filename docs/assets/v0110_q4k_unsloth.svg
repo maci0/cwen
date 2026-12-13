@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="960" height="390" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#11182c"/>
+    </linearGradient>
+    <linearGradient id="q4kBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#60a5fa"/>
+    </linearGradient>
+    <linearGradient id="kr2Bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="960" height="390" rx="14" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="388" rx="13" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+
+  <text x="32" y="38" fill="#f8fafc" font-size="19" font-weight="700">Native GGML Q4_K vs CWENR v5 Q4_KR2: Unsloth UD-Q4_K_XL Shapes</text>
+  <text x="32" y="59" fill="#94a3b8" font-size="12.5">2T Xeon AVX2+FMA+F16C · Q4_KR2 = 2-row single-stream inline + pre-unpacked 6-bit scales/mins (0.00e+00 bit-exact)</text>
+
+  <g transform="translate(590, 26)" font-size="12" fill="#cbd5e1">
+    <rect x="0" y="0" width="14" height="12" rx="3" fill="url(#q4kBar)"/>
+    <text x="20" y="10">GGUF Q4_K (native)</text>
+    <rect x="155" y="0" width="14" height="12" rx="3" fill="url(#kr2Bar)"/>
+    <text x="175" y="10" fill="#34d399" font-weight="600">CWENR v5 Q4_KR2</text>
+  </g>
+
+  <!-- Gridlines: 0..12 ms -> x=240..840 (50 px/ms) -->
+  <g stroke="#1e293b" stroke-width="1" stroke-dasharray="3,4">
+    <line x1="240" y1="84" x2="240" y2="330"/>
+    <line x1="340" y1="84" x2="340" y2="330"/>
+    <line x1="440" y1="84" x2="440" y2="330"/>
+    <line x1="540" y1="84" x2="540" y2="330"/>
+    <line x1="640" y1="84" x2="640" y2="330"/>
+    <line x1="740" y1="84" x2="740" y2="330"/>
+    <line x1="840" y1="84" x2="840" y2="330"/>
+  </g>
+  <g fill="#64748b" font-size="11" text-anchor="middle">
+    <text x="240" y="346">0 ms</text>
+    <text x="340" y="346">2 ms</text>
+    <text x="440" y="346">4 ms</text>
+    <text x="540" y="346">6 ms</text>
+    <text x="640" y="346">8 ms</text>
+    <text x="740" y="346">10 ms</text>
+    <text x="840" y="346">12 ms</text>
+  </g>
+
+  <!-- Row 1: 10240x5120 FP32 (5.73 vs 4.23) -->
+  <g transform="translate(0, 92)">
+    <text x="228" y="14" fill="#e2e8f0" font-size="12.5" font-weight="600" text-anchor="end">Q4_K (10240x5120)</text>
+    <text x="228" y="30" fill="#94a3b8" font-size="11" text-anchor="end">Exact FP32 · attn_qkv</text>
+    <rect x="240" y="2" width="287" height="14" rx="3" fill="url(#q4kBar)"/>
+    <text x="534" y="13" fill="#93c5fd" font-size="11">5.73 ms (5.1 GB/s)</text>
+    <rect x="240" y="20" width="212" height="14" rx="3" fill="url(#kr2Bar)"/>
+    <text x="459" y="31" fill="#34d399" font-size="11.5" font-weight="700">4.23 ms (7.0 GB/s · 1.36x · 0.00e+00)</text>
+  </g>
+
+  <!-- Row 2: 10240x5120 INT8 (2.95 vs 2.11) -->
+  <g transform="translate(0, 150)">
+    <text x="228" y="14" fill="#e2e8f0" font-size="12.5" font-weight="600" text-anchor="end">Q4_K (10240x5120)</text>
+    <text x="228" y="30" fill="#94a3b8" font-size="11" text-anchor="end">Q8_K INT8 · attn_qkv</text>
+    <rect x="240" y="2" width="148" height="14" rx="3" fill="url(#q4kBar)"/>
+    <text x="395" y="13" fill="#93c5fd" font-size="11">2.95 ms (10.0 GB/s)</text>
+    <rect x="240" y="20" width="106" height="14" rx="3" fill="url(#kr2Bar)"/>
+    <text x="353" y="31" fill="#34d399" font-size="11.5" font-weight="700">2.11 ms (14.0 GB/s · 1.40x · 0.00e+00)</text>
+  </g>
+
+  <!-- Row 3: 5120x17408 FP32 (10.12 vs 7.77) -->
+  <g transform="translate(0, 208)">
+    <text x="228" y="14" fill="#e2e8f0" font-size="12.5" font-weight="600" text-anchor="end">Q4_K (5120x17408)</text>
+    <text x="228" y="30" fill="#94a3b8" font-size="11" text-anchor="end">Exact FP32 · ffn_down</text>
+    <rect x="240" y="2" width="506" height="14" rx="3" fill="url(#q4kBar)"/>
+    <text x="753" y="13" fill="#93c5fd" font-size="11">10.12 ms (5.0 GB/s)</text>
+    <rect x="240" y="20" width="389" height="14" rx="3" fill="url(#kr2Bar)"/>
+    <text x="636" y="31" fill="#34d399" font-size="11.5" font-weight="700">7.77 ms (6.4 GB/s · 1.30x)</text>
+  </g>
+
+  <!-- Row 4: 5120x17408 INT8 (4.82 vs 3.98) -->
+  <g transform="translate(0, 266)">
+    <text x="228" y="14" fill="#e2e8f0" font-size="12.5" font-weight="600" text-anchor="end">Q4_K (5120x17408)</text>
+    <text x="228" y="30" fill="#94a3b8" font-size="11" text-anchor="end">Q8_K INT8 · ffn_down</text>
+    <rect x="240" y="2" width="241" height="14" rx="3" fill="url(#q4kBar)"/>
+    <text x="488" y="13" fill="#93c5fd" font-size="11">4.82 ms (10.4 GB/s)</text>
+    <rect x="240" y="20" width="199" height="14" rx="3" fill="url(#kr2Bar)"/>
+    <text x="446" y="31" fill="#34d399" font-size="11.5" font-weight="700">3.98 ms (12.6 GB/s · 1.21x · 0.00e+00)</text>
+  </g>
+
+  <text x="32" y="374" fill="#64748b" font-size="11">cwen v0.11.0 · Native GGML T_Q4_K (type 12) + CWENR v5 Q4_KR2 enables Unsloth Dynamic 3.0/3.1 UD-Q4_K_XL GGUFs directly.</text>
+</svg>
