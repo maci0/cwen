@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 430" width="920" height="430" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+  <defs>
+    <linearGradient id="bg17" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="gCyan17" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="920" height="430" rx="14" fill="url(#bg17)" stroke="#30363d" stroke-width="1.2"/>
+  <text x="28" y="34" fill="#f8fafc" font-size="17" font-weight="700">CWEN v0.17.0: Real 15.17 GiB Qwen3.8-27B-Q4_0 + CWENR v5 Streaming &amp; Batching</text>
+  <text x="28" y="54" fill="#94a3b8" font-size="11.5">Pinned SHA256 ede16c7b | 2-vCPU Xeon AVX2 | 7.8 GiB RAM | Bit-exact chain: 17 15 17 15</text>
+  <rect x="24" y="70" width="430" height="336" rx="10" fill="#161b22" stroke="#30363d"/>
+  <text x="40" y="94" fill="#e2e8f0" font-size="13.5" font-weight="700">A. Real 27B Async Per-Layer fadvise (v0.16 -&gt; v0.17)</text>
+  <text x="40" y="110" fill="#94a3b8" font-size="10.5">POSIX_FADV_WILLNEED lookahead + DONTNEED + Estrin exp256 + Q4_1R4 sy_buf</text>
+  <text x="40" y="138" fill="#cbd5e1" font-size="11.5" font-weight="600">INT8+DAMP sys time (4 tok)</text>
+  <rect x="40" y="144" width="215.0" height="8" rx="3" fill="#475569"/>
+  <rect x="40" y="154" width="176.4" height="10" rx="3" fill="url(#gCyan17)"/>
+  <text x="264" y="152" fill="#94a3b8" font-size="10.5">38.23s -&gt;</text>
+  <text x="264" y="164" fill="#38bdf8" font-size="11" font-weight="700">31.37s (-17.9%)</text>
+  <text x="40" y="186" fill="#cbd5e1" font-size="11.5" font-weight="600">FP32 sys time (4 tok)</text>
+  <rect x="40" y="192" width="215.0" height="8" rx="3" fill="#475569"/>
+  <rect x="40" y="202" width="166.1" height="10" rx="3" fill="url(#gCyan17)"/>
+  <text x="264" y="200" fill="#94a3b8" font-size="10.5">37.88s -&gt;</text>
+  <text x="264" y="212" fill="#38bdf8" font-size="11" font-weight="700">29.27s (-22.7%)</text>
+  <text x="40" y="234" fill="#cbd5e1" font-size="11.5" font-weight="600">INT8+DAMP majflt (4 tok)</text>
+  <rect x="40" y="240" width="215.0" height="8" rx="3" fill="#475569"/>
+  <rect x="40" y="250" width="185.6" height="10" rx="3" fill="url(#gCyan17)"/>
+  <text x="264" y="248" fill="#94a3b8" font-size="10.5">8,447 -&gt;</text>
+  <text x="264" y="260" fill="#38bdf8" font-size="11" font-weight="700">7,291 (-13.7%)</text>
+  <text x="40" y="282" fill="#cbd5e1" font-size="11.5" font-weight="600">INT8+DAMP wall (4 tok)</text>
+  <rect x="40" y="288" width="215.0" height="8" rx="3" fill="#475569"/>
+  <rect x="40" y="298" width="205.0" height="10" rx="3" fill="url(#gCyan17)"/>
+  <text x="264" y="296" fill="#94a3b8" font-size="10.5">50.84s -&gt;</text>
+  <text x="264" y="308" fill="#38bdf8" font-size="11" font-weight="700">48.48s (-4.6%)</text>
+  <text x="40" y="330" fill="#cbd5e1" font-size="11.5" font-weight="600">FP32 wall (4 tok)</text>
+  <rect x="40" y="336" width="215.0" height="8" rx="3" fill="#475569"/>
+  <rect x="40" y="346" width="201.8" height="10" rx="3" fill="url(#gCyan17)"/>
+  <text x="264" y="344" fill="#94a3b8" font-size="10.5">53.25s -&gt;</text>
+  <text x="264" y="356" fill="#38bdf8" font-size="11" font-weight="700">49.99s (-6.1%)</text>
+  <rect x="466" y="70" width="430" height="336" rx="10" fill="#161b22" stroke="#30363d"/>
+  <text x="482" y="94" fill="#e2e8f0" font-size="13.5" font-weight="700">B. Real 27B Throughput on 7.8 GiB RAM (Higher is better)</text>
+  <text x="482" y="110" fill="#94a3b8" font-size="10.5">STREAM=1 cuts Peak RSS 43x (6999 -&gt; 162 MiB) | B=8 hits 0.367 tok/s</text>
+  <text x="484" y="148" fill="#cbd5e1" font-size="11.5" font-weight="600">STREAM=0 (1 tok, 7.0 GiB RSS)</text>
+  <rect x="484" y="156" width="19.2" height="18" rx="4" fill="#f87171"/>
+  <text x="511.2" y="169" fill="#f8fafc" font-size="11" font-weight="700">0.024 tok/s (1.0x)</text>
+  <text x="484" y="206" fill="#cbd5e1" font-size="11.5" font-weight="600">STREAM=1 B=1 FP32 (276 MiB)</text>
+  <rect x="484" y="214" width="63.2" height="18" rx="4" fill="#fbbf24"/>
+  <text x="555.2" y="227" fill="#f8fafc" font-size="11" font-weight="700">0.080 tok/s (3.3x)</text>
+  <text x="484" y="264" fill="#cbd5e1" font-size="11.5" font-weight="600">STREAM=1 B=1 INT8+DAMP (176 MiB)</text>
+  <rect x="484" y="272" width="65.6" height="18" rx="4" fill="#34d399"/>
+  <text x="557.6" y="285" fill="#f8fafc" font-size="11" font-weight="700">0.083 tok/s (3.4x)</text>
+  <text x="484" y="322" fill="#cbd5e1" font-size="11.5" font-weight="600">STREAM=1 B=8 INT8+DAMP (519 MiB)</text>
+  <rect x="484" y="330" width="290.0" height="18" rx="4" fill="#38bdf8"/>
+  <text x="782.0" y="343" fill="#f8fafc" font-size="11" font-weight="700">0.367 tok/s (15.1x)</text>
+</svg>

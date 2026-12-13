@@ -165,7 +165,7 @@ def pack_v5_q80_pack4(raw: memoryview, ne0: int, ne1: int) -> tuple[bytes, bytes
 
 
 def pack_v5_q4k_pack2(raw: memoryview, ne0: int, ne1: int) -> tuple[bytes, bytes]:
-    """2-row single-stream inline Q4_K (296B): pre-unpacks 6-bit scales[12] into sc[2][8], mn[2][8]."""
+    """2-row inline Q4_K (296B): pre-unpacks 6-bit scales[12] into sc[2][8], mn[2][8]."""
     nbk = ne0 // QK_K
     src = np.frombuffer(raw, dtype=np.uint8).reshape(ne1 // 2, 2, nbk, 144)
     out = np.empty((ne1 // 2, nbk, 296), dtype=np.uint8)
@@ -185,7 +185,7 @@ def pack_v5_q4k_pack2(raw: memoryview, ne0: int, ne1: int) -> tuple[bytes, bytes
 
 
 def pack_v5_q5k_pack2(raw: memoryview, ne0: int, ne1: int) -> tuple[bytes, bytes]:
-    """2-row single-stream inline Q5_K (360B): pre-unpacks 6-bit scales[12] into sc[2][8], mn[2][8]."""
+    """2-row inline Q5_K (360B): pre-unpacks 6-bit scales[12] into sc[2][8], mn[2][8]."""
     nbk = ne0 // QK_K
     src = np.frombuffer(raw, dtype=np.uint8).reshape(ne1 // 2, 2, nbk, 176)
     out = np.empty((ne1 // 2, nbk, 360), dtype=np.uint8)
@@ -256,7 +256,15 @@ def build_plan(tensors: list, ver: int) -> list[dict]:
                     if ta.ne0 != tb.ne0 or ta.ne1 != tb.ne1 or (ta.ne0 % QK4):
                         break
                     plans.append(
-                        {"kind": "pair", "a": name, "b": pn, "ta": ta, "tb": tb, "ne0": ta.ne0, "ne1": ta.ne1}
+                        {
+                            "kind": "pair",
+                            "a": name,
+                            "b": pn,
+                            "ta": ta,
+                            "tb": tb,
+                            "ne0": ta.ne0,
+                            "ne1": ta.ne1,
+                        }
                     )
                     used.add(name)
                     used.add(pn)
@@ -271,23 +279,33 @@ def build_plan(tensors: list, ver: int) -> list[dict]:
                 used.add(name)
             elif ver >= 5 and t.typ == T_Q4_1:
                 if (t.ne0 % QK4) == 0 and (t.ne1 % 4) == 0:
-                    plans.append({"kind": "q41_pack4", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
+                    plans.append(
+                        {"kind": "q41_pack4", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1}
+                    )
                     used.add(name)
             elif ver >= 5 and t.typ == T_Q4_K:
                 if (t.ne0 % QK_K) == 0 and (t.ne1 % 2) == 0:
-                    plans.append({"kind": "q4k_pack2", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
+                    plans.append(
+                        {"kind": "q4k_pack2", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1}
+                    )
                     used.add(name)
             elif ver >= 5 and t.typ == T_Q5_K:
                 if (t.ne0 % QK_K) == 0 and (t.ne1 % 2) == 0:
-                    plans.append({"kind": "q5k_pack2", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
+                    plans.append(
+                        {"kind": "q5k_pack2", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1}
+                    )
                     used.add(name)
             elif ver >= 5 and t.typ == T_Q6_K:
                 if (t.ne0 % QK_K) == 0:
-                    plans.append({"kind": "q6k_split", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
+                    plans.append(
+                        {"kind": "q6k_split", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1}
+                    )
                     used.add(name)
             elif ver >= 5 and t.typ == T_Q8_0:
                 if (t.ne0 % QK4) == 0 and (t.ne1 % 4) == 0:
-                    plans.append({"kind": "q80_pack4", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1})
+                    plans.append(
+                        {"kind": "q80_pack4", "name": name, "t": t, "ne0": t.ne0, "ne1": t.ne1}
+                    )
                     used.add(name)
     else:
         for name, t in tensors:
@@ -348,7 +366,9 @@ def main() -> int:
             nblk = (ne0 // QK4) * ne1
             nbytes = nblk * 20
             off = align_up(off, 64)
-            entries.append((pl["name"], ne0, ne1, off, nbytes, F_SOLO, T_Q4_0, pl, False, nbytes, 0))
+            entries.append(
+                (pl["name"], ne0, ne1, off, nbytes, F_SOLO, T_Q4_0, pl, False, nbytes, 0)
+            )
             off += nbytes
             total += nbytes
             continue
@@ -361,8 +381,12 @@ def main() -> int:
             off = align_up(off, 64)
             sc_off = off
             off += sc_nb
-            entries.append((pl["a"], ne0, ne1, qs_off, sc_off, F_IL_A, T_Q4_0, pl, False, qs_nb, sc_nb))
-            entries.append((pl["b"], ne0, ne1, qs_off, sc_off, F_IL_B, T_Q4_0, pl, True, qs_nb, sc_nb))
+            entries.append(
+                (pl["a"], ne0, ne1, qs_off, sc_off, F_IL_A, T_Q4_0, pl, False, qs_nb, sc_nb)
+            )
+            entries.append(
+                (pl["b"], ne0, ne1, qs_off, sc_off, F_IL_B, T_Q4_0, pl, True, qs_nb, sc_nb)
+            )
             total += qs_nb + sc_nb
         elif kind == "q40_pack4":
             nblk = (ne0 // QK4) * ne1
@@ -370,7 +394,9 @@ def main() -> int:
             off = align_up(off, align)
             qs_off = off
             off += qs_nb
-            entries.append((pl["name"], ne0, ne1, qs_off, 0, F_PACK4, T_Q4_0, pl, False, qs_nb, sc_nb))
+            entries.append(
+                (pl["name"], ne0, ne1, qs_off, 0, F_PACK4, T_Q4_0, pl, False, qs_nb, sc_nb)
+            )
             total += qs_nb
         elif kind == "q41_pack4":
             nblk = (ne0 // QK4) * ne1
@@ -378,7 +404,9 @@ def main() -> int:
             off = align_up(off, align)
             qs_off = off
             off += qs_nb
-            entries.append((pl["name"], ne0, ne1, qs_off, 0, F_Q41_PACK4, T_Q4_1, pl, False, qs_nb, sc_nb))
+            entries.append(
+                (pl["name"], ne0, ne1, qs_off, 0, F_Q41_PACK4, T_Q4_1, pl, False, qs_nb, sc_nb)
+            )
             total += qs_nb
         elif kind == "q4k_pack2":
             nbk = (ne0 // QK_K) * (ne1 // 2)
@@ -386,7 +414,9 @@ def main() -> int:
             off = align_up(off, align)
             qs_off = off
             off += qs_nb
-            entries.append((pl["name"], ne0, ne1, qs_off, 0, F_Q4K_PACK2, T_Q4_K, pl, False, qs_nb, sc_nb))
+            entries.append(
+                (pl["name"], ne0, ne1, qs_off, 0, F_Q4K_PACK2, T_Q4_K, pl, False, qs_nb, sc_nb)
+            )
             total += qs_nb
         elif kind == "q5k_pack2":
             nbk = (ne0 // QK_K) * (ne1 // 2)
@@ -394,7 +424,9 @@ def main() -> int:
             off = align_up(off, align)
             qs_off = off
             off += qs_nb
-            entries.append((pl["name"], ne0, ne1, qs_off, 0, F_Q5K_PACK2, T_Q5_K, pl, False, qs_nb, sc_nb))
+            entries.append(
+                (pl["name"], ne0, ne1, qs_off, 0, F_Q5K_PACK2, T_Q5_K, pl, False, qs_nb, sc_nb)
+            )
             total += qs_nb
         elif kind == "q6k_split":
             nbk = (ne0 // QK_K) * ne1
@@ -405,7 +437,9 @@ def main() -> int:
             off = align_up(off, 64)
             sc_off = off
             off += sc_nb
-            entries.append((pl["name"], ne0, ne1, qs_off, sc_off, F_Q6K_SPLIT, T_Q6_K, pl, False, qs_nb, sc_nb))
+            entries.append(
+                (pl["name"], ne0, ne1, qs_off, sc_off, F_Q6K_SPLIT, T_Q6_K, pl, False, qs_nb, sc_nb)
+            )
             total += qs_nb + sc_nb
         elif kind == "q80_pack4":
             nblk = (ne0 // QK4) * ne1
@@ -413,7 +447,9 @@ def main() -> int:
             off = align_up(off, align)
             qs_off = off
             off += qs_nb
-            entries.append((pl["name"], ne0, ne1, qs_off, 0, F_Q8_PACK4, T_Q8_0, pl, False, qs_nb, sc_nb))
+            entries.append(
+                (pl["name"], ne0, ne1, qs_off, 0, F_Q8_PACK4, T_Q8_0, pl, False, qs_nb, sc_nb)
+            )
             total += qs_nb
         else:
             nblk = (ne0 // QK4) * ne1
@@ -454,7 +490,9 @@ def main() -> int:
                 if ver == 2:
                     struct.pack_into("<iiQQII", rec, 96, ne0, ne1, a, b, 0, 0)
                 else:
-                    struct.pack_into("<iiQQII", rec, 96, ne0, ne1, a, b, flags, dtype if ver >= 5 else 0)
+                    struct.pack_into(
+                        "<iiQQII", rec, 96, ne0, ne1, a, b, flags, dtype if ver >= 5 else 0
+                    )
                 f.write(rec)
             pad = data_base - f.tell()
             if pad:
@@ -506,8 +544,7 @@ def main() -> int:
         tmp.unlink(missing_ok=True)
         raise
     print(
-        f"done {out}  {out.stat().st_size / (1024**3):.2f} GiB"
-        f"  n={len(entries)} v{ver} {counts}",
+        f"done {out}  {out.stat().st_size / (1024**3):.2f} GiB  n={len(entries)} v{ver} {counts}",
         flush=True,
     )
     return 0
