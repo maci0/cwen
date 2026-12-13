@@ -108,6 +108,16 @@ Auditing `maci0/cachelm` exposed five direct cache-hierarchy optimizations for `
 | `v0.4.0` | `CWEN_SREC_F16=1`, sub-block `CWEN_STREAM` + 4k `lm_head` strips, `Q4_1`/`Q5_K` + `gemvb` INT8 | 0.34 | 0.487 | 1,016 ms (10.82x) | **141.3 MiB (-92.8%)** | Shipped |
 | `v0.5.0` | `Q8_K` 256-weight superblocks (`Q5_K`/`Q6_K`) + 4-row `Q4_0`/`Q4_1` INT8 | **0.348 (1.63x)** | **0.593 (2.78x)** | **647.8 ms (16.98x)** | **144.3 MiB (-92.7%)** | Shipped |
 | `v0.6.0` | Multi-sequence batching (`-b B`) aggregate `tok/s`, shared-prefix prefill, sink-safe `KV_Q8` | **0.897 agg (B=4, 4.21x)** | **1.138 agg (B=8, 5.34x)** | **647.8 ms (16.98x)** | **144.4 MiB (B=1) / 698.9 MiB (B=8, 1.061 agg tok/s)** | Shipped |
+| `v0.7.0` | `cachelm` L1/L2/L3 residency (NTA weights, 8-line kick, pre-memset THP, hot-state `mlock`, T0 KV/GDN, `.text.hot`), `BlockMask` sparsity, `Sparse-V` `1e-6`, sysfs core pinning, DSpark | Callgrind **-84.3% Ir (6.39x)**, **-66.7% Dr**, **-45.3% D1mr** | `1->100B`: **23.57 GF/s** (`0.098 cyc/op`, **12.54x** `Q6_K B=8`), **+48.3%** on 50%-sparse `Q4_1` | **647.8 ms (16.98x)** | **142.0 MiB (B=1)** | Shipped |
+
+### Callgrind (`--cache-sim=yes`) & `1 -> 100B` Microbenchmark Summary (`v0.1.0` -> `v0.7.0`)
+- **FlameGraphs**: `docs/assets/flamegraph_v010.svg` vs `docs/assets/flamegraph_v070.svg`; charts: `docs/assets/v070_callgrind.svg`, `docs/assets/v070_scale_100b.svg`.
+- **Valgrind Callgrind (`--cache-sim=yes`, identical multi-kernel workload)**:
+  - Instructions (`Ir`): `389,624,623 -> 61,016,148` (**-84.3%, 6.39x fewer instructions**)
+  - Data Reads (`Dr`): `135,086,920 -> 44,984,903` (**-66.7%, 3.00x fewer reads**)
+  - Data Writes (`Dw`): `35,974,409 -> 23,225,728` (**-35.4%**)
+  - L1d Read Misses (`D1mr`): `2,660,747 -> 1,455,644` (**-45.3%, 1.83x fewer L1d misses**)
+- **Next optimization discovered by `1 -> 100B` microbenchmark (`v0.8.0` candidate)**: `rmsnorm` and `l2norm_rows` dropped from ~8 GF/s to ~4.2 GF/s when switched to scalar `double` accumulation; vectorizing `double` accumulation with AVX2 `_mm256_cvtps_pd` + `_mm256_fmadd_pd` will recover 4x speed while keeping full IEEE-754 double precision.
 
 ### Rejected / Negative Experiments (Do Not Repeat)
 1. **Naive `int16` `vpmaddwd` for default exact FP32 `Q5_K`/`Q6_K`**: ~15% faster than FP32 SIMD, but `max_abs` hit `2.5e-4` / `5.1e-4` (failing `tools/accept.py` `1e-4` gate). Kept default path exact FP32 SIMD (`max_abs <= 1.9e-5`) and moved integer dot to opt-in `CWEN_FAST_INT8=1` (`Q8_K` superblocks, `cos = 0.999983`, bit-exact tokens).

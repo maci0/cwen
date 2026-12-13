@@ -473,6 +473,10 @@ acceptance window) prevents waste on low-match workloads.
 
 ### Measured comparison charts
 
+![1 to 100B kernel scaling](assets/v070_scale_100b.svg)
+
+![Valgrind Callgrind v0.1.0 vs v0.7.0](assets/v070_callgrind.svg)
+
 ![v0.6.0 multi-sequence batch aggregate tok/s](assets/v060_batch_toks.svg)
 
 ![v0.1.0 to v0.5.0 steady-state tok/s](assets/v050_toks.svg)

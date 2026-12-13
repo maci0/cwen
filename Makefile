@@ -11,9 +11,10 @@ CFLAGS  ?= -O3 -std=c11 -Wall -Wextra -Wpedantic -Wshadow=compatible-local -Wcas
            -Wvla -Wwrite-strings -Wredundant-decls -Wundef -Wnull-dereference \
            -Werror -fopenmp -mavx2 -mfma -mf16c \
            -fno-math-errno -fno-trapping-math -fomit-frame-pointer -flto \
-           -falign-functions=32 -falign-loops=32 \
+           -falign-functions=64 -falign-loops=32 -falign-jumps=32 \
+           -ffunction-sections -fdata-sections -fvisibility=hidden -fno-semantic-interposition \
            -ffile-prefix-map=$(CURDIR)=.
-LDFLAGS ?= -fopenmp -lm -flto
+LDFLAGS ?= -fopenmp -lm -flto -Wl,--gc-sections
 MODEL   ?= model/Qwen3.8-27B-Q4_0.gguf
 PY      := .venv/bin/python
 

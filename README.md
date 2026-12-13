@@ -114,6 +114,12 @@ Measured on Zen 5 (9950X, one CCD), AVX-512, shared-box conditions:
 Acceptance is precision-sensitive: drafter weights want **Q8_0 or better**
 (Q4_0 acceptance measured at zero).
 <div align="center">
+<img src="docs/assets/v070_scale_100b.svg" width="400" />
+&nbsp;
+<img src="docs/assets/v070_callgrind.svg" width="400" />
+</div>
+<br/>
+<div align="center">
 <img src="docs/assets/v060_batch_toks.svg" width="810" />
 </div>
 <br/>
@@ -133,9 +139,9 @@ Acceptance is precision-sensitive: drafter weights want **Q8_0 or better**
 <img src="docs/assets/block_ceiling.svg" width="400" />
 </div>
 
-Runtime optimization knobs (`v0.6.0`): `-b B` / `CWEN_BATCH=B` (multi-sequence batched decode `B=1..8` sharing one weight sweep with shared-prefix prefill: **1.138 agg tok/s** = **5.34x** vs `v0.1.0`, or **1.061 agg tok/s** streaming in **699 MiB** RSS), `CWEN_STREAM=1` (billion-scale sub-block and 4k-row `lm_head` streaming, **141-144 MiB** RSS at `B=1`), `CWEN_SREC_F16=1` (FP16 GatedDeltaNet state), `CWEN_KV_Q8=1` (lazy Q8_0 KV with `pos < 4` FP16 attention-sink protection), `CWEN_FAST_INT8=1` (`Q8_K` superblock + 4-row INT8 SIMD).
+Runtime optimization knobs (`v0.7.0`): `-b B` / `CWEN_BATCH=B` (multi-sequence batching `B=1..8`, **5.34x** agg `tok/s`), `CWEN_STREAM=1` (**141-144 MiB** 27B Peak RSS), `CWEN_SREC_F16=1` (FP16 GDN state), `CWEN_KV_Q8=1` (lazy Q8_0 KV with `pos < 4` FP16 sink protection), `CWEN_FAST_INT8=1` (`Q8_K` superblock + 4-row INT8 SIMD), `CWEN_ACT_SPARSITY=<f>` (hoisted `BlockMask` activation sparsity, +48% on sparse `Q4_1`), `CWEN_PIN_CORES=1` (dynamic sysfs physical-core pinning), `CWEN_DSPARK_MIN_SURV=<f>` (confidence-scheduled spec draft trimming).
 
-Full numbers, methodology, and research log: [docs/DESIGN.md](docs/DESIGN.md) and [docs/RESEARCH_NOTES.md](docs/RESEARCH_NOTES.md).
+Full numbers, Callgrind FlameGraphs (`docs/assets/flamegraph_v010.svg` vs `flamegraph_v070.svg`), and research log: [docs/DESIGN.md](docs/DESIGN.md) and [docs/RESEARCH_NOTES.md](docs/RESEARCH_NOTES.md).
 
 ## Repository map
 
