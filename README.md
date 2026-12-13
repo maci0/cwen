@@ -114,6 +114,10 @@ Measured on Zen 5 (9950X, one CCD), AVX-512, shared-box conditions:
 Acceptance is precision-sensitive: drafter weights want **Q8_0 or better**
 (Q4_0 acceptance measured at zero).
 <div align="center">
+<img src="docs/assets/v060_batch_toks.svg" width="810" />
+</div>
+<br/>
+<div align="center">
 <img src="docs/assets/v050_toks.svg" width="810" />
 </div>
 <br/>
@@ -129,10 +133,9 @@ Acceptance is precision-sensitive: drafter weights want **Q8_0 or better**
 <img src="docs/assets/block_ceiling.svg" width="400" />
 </div>
 
-Runtime optimization knobs (`v0.5.0`): `CWEN_STREAM=1` (billion-scale sub-block and 4k-row `lm_head` streaming, auto-enabled above 75% `MemAvailable`), `CWEN_SREC_F16=1` (FP16 GatedDeltaNet state `Srec`/`SnapS`, 72 vs 144 MiB, 141 MiB 27B Peak RSS with `CWEN_STREAM=1`, -92.8%), `CWEN_KV_Q8=1` (lazy Q8_0 KV cache, -93.4% vs FP32; default is lazy FP16, `CWEN_KV_F32=1` opts out), `CWEN_FAST_INT8=1` (opt-in `Q8_K` 256-weight superblock `Q5_K`/`Q6_K` + 4-row `Q4_0`/`Q4_1` + batched `gemvb` integer SIMD path: **2.78x** decode `tok/s` on AVX2, `cos = 0.999983`, bit-exact tokens).
+Runtime optimization knobs (`v0.6.0`): `-b B` / `CWEN_BATCH=B` (multi-sequence batched decode `B=1..8` sharing one weight sweep with shared-prefix prefill: **1.138 agg tok/s** = **5.34x** vs `v0.1.0`, or **1.061 agg tok/s** streaming in **699 MiB** RSS), `CWEN_STREAM=1` (billion-scale sub-block and 4k-row `lm_head` streaming, **141-144 MiB** RSS at `B=1`), `CWEN_SREC_F16=1` (FP16 GatedDeltaNet state), `CWEN_KV_Q8=1` (lazy Q8_0 KV with `pos < 4` FP16 attention-sink protection), `CWEN_FAST_INT8=1` (`Q8_K` superblock + 4-row INT8 SIMD).
 
-Full numbers and methodology: [docs/DESIGN.md](docs/DESIGN.md),
-"Speculative decoding landscape".
+Full numbers, methodology, and research log: [docs/DESIGN.md](docs/DESIGN.md) and [docs/RESEARCH_NOTES.md](docs/RESEARCH_NOTES.md).
 
 ## Repository map
 

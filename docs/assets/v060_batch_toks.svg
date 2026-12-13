@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 505" width="760" height="505">
+<style>
+  text { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+  .title { font-size: 16px; font-weight: 700; fill: #0f172a; }
+  .sub { font-size: 11.5px; fill: #475569; }
+  .label { font-size: 11.5px; font-weight: 500; fill: #1e293b; }
+  .val { font-size: 11.5px; font-weight: 700; fill: #0f172a; }
+  .meta { font-size: 10.5px; fill: #475569; }
+  .axis { font-size: 10.5px; fill: #64748b; }
+</style>
+<rect width="760" height="505" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<text x="20" y="28" class="title">Aggregate Decode Throughput: Multi-Sequence Batching (-b B, 27B, AVX2, 2T)</text>
+<text x="20" y="46" class="sub">Warm cache, ctx=4096; shared weight sweep via gemvb; 100% bit-exact across every sequence vs B=1</text>
+<line x1="240.0" y1="62" x2="240.0" y2="455" stroke="#e2e8f0" stroke-width="1"/>
+<text x="240.0" y="471" text-anchor="middle" class="axis">0.0 tok/s</text>
+<line x1="316.2" y1="62" x2="316.2" y2="455" stroke="#e2e8f0" stroke-width="1"/>
+<text x="316.2" y="471" text-anchor="middle" class="axis">0.2 tok/s</text>
+<line x1="392.3" y1="62" x2="392.3" y2="455" stroke="#e2e8f0" stroke-width="1"/>
+<text x="392.3" y="471" text-anchor="middle" class="axis">0.4 tok/s</text>
+<line x1="468.5" y1="62" x2="468.5" y2="455" stroke="#e2e8f0" stroke-width="1"/>
+<text x="468.5" y="471" text-anchor="middle" class="axis">0.6 tok/s</text>
+<line x1="544.6" y1="62" x2="544.6" y2="455" stroke="#e2e8f0" stroke-width="1"/>
+<text x="544.6" y="471" text-anchor="middle" class="axis">0.8 tok/s</text>
+<line x1="620.8" y1="62" x2="620.8" y2="455" stroke="#e2e8f0" stroke-width="1"/>
+<text x="620.8" y="471" text-anchor="middle" class="axis">1.0 tok/s</text>
+<line x1="696.9" y1="62" x2="696.9" y2="455" stroke="#e2e8f0" stroke-width="1"/>
+<text x="696.9" y="471" text-anchor="middle" class="axis">1.2 tok/s</text>
+<line x1="20" y1="97" x2="735" y2="97" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="4 3"/>
+<line x1="20" y1="199" x2="735" y2="199" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="4 3"/>
+<line x1="20" y1="335" x2="735" y2="335" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="230" y="84" text-anchor="end" class="label">v0.1.0 baseline (B=1, resident)</text>
+<rect x="240" y="68" width="81.1" height="24" rx="4" fill="#94a3b8" fill-opacity="0.90"/>
+<text x="329.1" y="84" class="val">0.213 tok/s <tspan class="meta" font-weight="400">(1.00x | 1,969.6 MiB)</tspan></text>
+<text x="230" y="118" text-anchor="end" class="label">v0.6.0 exact FP32 (B=1)</text>
+<rect x="240" y="102" width="130.6" height="24" rx="4" fill="#60a5fa" fill-opacity="0.90"/>
+<text x="378.6" y="118" class="val">0.343 tok/s <tspan class="meta" font-weight="400">(1.61x | 1,919.4 MiB)</tspan></text>
+<text x="230" y="152" text-anchor="end" class="label">v0.6.0 exact FP32 (B=2)</text>
+<rect x="240" y="136" width="233.4" height="24" rx="4" fill="#3b82f6" fill-opacity="0.90"/>
+<text x="481.4" y="152" class="val">0.613 tok/s <tspan class="meta" font-weight="400">(2.88x | 2,072.0 MiB)</tspan></text>
+<text x="230" y="186" text-anchor="end" class="label">v0.6.0 exact FP32 (B=4)</text>
+<rect x="240" y="170" width="341.5" height="24" rx="4" fill="#2563eb" fill-opacity="0.90"/>
+<text x="573.5" y="186" text-anchor="end" font-size="11" font-weight="700" fill="#ffffff">0.897 tok/s (4.21x | 2,374.3 MiB)</text>
+<text x="230" y="220" text-anchor="end" class="label">v0.6.0 INT8+F16+Q8 (B=1)</text>
+<rect x="240" y="204" width="193.8" height="24" rx="4" fill="#fb923c" fill-opacity="0.90"/>
+<text x="441.8" y="220" class="val">0.509 tok/s <tspan class="meta" font-weight="400">(2.39x | 1,847.3 MiB)</tspan></text>
+<text x="230" y="254" text-anchor="end" class="label">v0.6.0 INT8+F16+Q8 (B=2)</text>
+<rect x="240" y="238" width="320.6" height="24" rx="4" fill="#f97316" fill-opacity="0.90"/>
+<text x="552.6" y="254" text-anchor="end" font-size="11" font-weight="700" fill="#ffffff">0.842 tok/s (3.95x | 1,927.8 MiB)</text>
+<text x="230" y="288" text-anchor="end" class="label">v0.6.0 INT8+F16+Q8 (B=4)</text>
+<rect x="240" y="272" width="399.8" height="24" rx="4" fill="#ea580c" fill-opacity="0.90"/>
+<text x="631.8" y="288" text-anchor="end" font-size="11" font-weight="700" fill="#ffffff">1.050 tok/s (4.93x | 2,086.0 MiB)</text>
+<text x="230" y="322" text-anchor="end" class="label">v0.6.0 INT8+F16+Q8 (B=8)</text>
+<rect x="240" y="306" width="433.3" height="24" rx="4" fill="#dc2626" fill-opacity="0.90"/>
+<text x="665.3" y="322" text-anchor="end" font-size="11" font-weight="700" fill="#ffffff">1.138 tok/s (5.34x | 2,401.9 MiB)</text>
+<text x="230" y="356" text-anchor="end" class="label">v0.6.0 STREAM+INT8+F16+Q8 (B=1)</text>
+<rect x="240" y="340" width="170.2" height="24" rx="4" fill="#4ade80" fill-opacity="0.90"/>
+<text x="418.2" y="356" class="val">0.447 tok/s <tspan class="meta" font-weight="400">(2.10x | 144.4 MiB (-92.7%))</tspan></text>
+<text x="230" y="390" text-anchor="end" class="label">v0.6.0 STREAM+INT8+F16+Q8 (B=4)</text>
+<rect x="240" y="374" width="339.3" height="24" rx="4" fill="#22c55e" fill-opacity="0.90"/>
+<text x="571.3" y="390" text-anchor="end" font-size="11" font-weight="700" fill="#ffffff">0.891 tok/s (4.18x | 381.3 MiB (-80.6%))</text>
+<text x="230" y="424" text-anchor="end" class="label">v0.6.0 STREAM+INT8+F16+Q8 (B=8)</text>
+<rect x="240" y="408" width="404.0" height="24" rx="4" fill="#16a34a" fill-opacity="0.90"/>
+<text x="636.0" y="424" text-anchor="end" font-size="11" font-weight="700" fill="#ffffff">1.061 tok/s (4.98x | 698.9 MiB (-64.5%))</text>
+</svg>

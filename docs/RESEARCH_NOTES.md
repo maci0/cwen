@@ -1,0 +1,116 @@
+# Research Notes & Experiment Log
+
+Deep research synthesis and empirical experiment log for `cwen` (Pure-C Qwen3.8-27B CPU inference: 48 GatedDeltaNet recurrent layers + 16 full GQA attention layers).
+
+---
+
+## 1. The Core Roofline Model
+
+From [The Memory-Bandwidth Wall](https://maci0.github.io/memory-bandwidth-wall-slides/) (`bandwidth / bytes_per_token = tok/s`), single-stream `B=1` decode on a 27B Q4 model (~14.4 GiB weights) is fundamentally memory-bandwidth bound once kernel dequant overhead is eliminated. Every optimization in `cwen` targets one of four levers:
+
+```mermaid
+flowchart LR
+  M["tok/s = Bandwidth / Bytes_per_token"] --> L1["1. Eliminate ALU/Dequant Overhead<br/>Pure SIMD unpack, Q8_K superblocks,<br/>4-row INT8, fused layer OpenMP"]
+  M --> L2["2. Minimize Bytes Read & Stored<br/>L_FULL=16 lazy FP16/Q8_0 KV,<br/>L_LIN=48 FP16 Srec, BlockMask sparsity,<br/>PlanarQuant 4-bit V, CWEN_STREAM"]
+  M --> L3["3. Maximize Tokens per Weight Read<br/>Multi-sequence batching (-b B),<br/>unpack-once 2xB GEMVB,<br/>lossless MTP/DFlash2/n-gram spec"]
+  M --> L4["4. Skip Repeated Work<br/>Shared-prefix prefill / RadixAttention,<br/>zero-GEMV gdn_replay_prefix rollback,<br/>sparse-V online attention skipping"]
+```
+
+---
+
+## 2. Literature & Architecture Survey
+
+### 2.1 DeepSeek Lineage (V2 MLA -> V3 MTP/FP8 -> V3.2 DSA -> V4 CSA + HCA)
+- **DeepSeek-V2 / V3 Multi-Head Latent Attention (MLA) & Matrix Absorption** ([arXiv:2412.19437](https://arxiv.org/abs/2412.19437)): Compresses KV into a low-rank latent vector (~71x smaller than MHA) and absorbs up-projection weights into `W_Q`/`W_O` at decode.
+  - *Applicability to `cwen`*: Qwen3.8-27B is a fixed GQA (`NKV=4`) + GatedDeltaNet (48/64 layers O(1) state) checkpoint, so MLA requires retraining. However, `cwen` already gets 4x structural KV reduction from `L_FULL=16` (75% of layers are GDN), and **ShadowKV** (below) brings training-free low-rank K / sparse-V ideas to GQA.
+- **DeepSeek-V3 Multi-Token Prediction (MTP)**: Predicts future tokens with a lightweight `nextn` head.
+  - *Status in `cwen`*: **Shipped** (`blk.64.nextn`), enhanced in `v0.2.0` with fused `wk+wv` / `ffn_gate+ffn_up`, reused `logits` buffer, and **zero-GEMV `gdn_replay_prefix`** rollback.
+- **DeepSeek-V3.2 Sparse Attention (DSA, [arXiv:2512.02556](https://arxiv.org/abs/2512.02556)) & DeepSeek-V4 CSA + HCA**:
+  - Uses a lightweight Lightning Indexer (with orthogonal Hadamard activation rotation `Hq * Hk = q * k`) to score past tokens and attend only to top-`k` (e.g. `k=2048`), turning `O(L)` decode attention into `O(k)` while falling back to dense attention below a length threshold.
+  - *Actionable takeaway for `cwen`*: (a) **Orthogonal rotations (Hadamard / Givens)** preserve dot products while smoothing outlier channels before low-bit KV quantization (see PlanarQuant below); (b) **Training-free sparse attention** (sparse-V online threshold skipping + landmark/norm eviction) delivers `O(k)` decode speedups on existing Qwen3.8-27B weights without a trained indexer; (c) always fall back to dense attention for short contexts where indexing overhead exceeds savings.
+
+### 2.2 SGLang RadixAttention & vLLM PagedAttention
+- **PagedAttention** ([arXiv:2309.06180](https://arxiv.org/abs/2309.06180)): Eliminates the 62-80% KV fragmentation caused by contiguous `max_seq` reservations via on-demand fixed-size blocks.
+  - *Status in `cwen`*: **Shipped (`v0.2.0`)** via lazy 512-token chunks (`kv_ensure_chunk`), cutting 32k-context KV from 16.0 GiB to 17-32 MiB at 512 tokens (-99.8%).
+- **RadixAttention** ([arXiv:2312.07104](https://arxiv.org/abs/2312.07104)): Organizes KV blocks in a prefix radix tree with LRU eviction so multi-turn chat, few-shot prompts, and agentic tool loops reuse shared prefixes across requests with zero redundant prefill.
+  - *Status & next step in `cwen`*: **Shared-prefix prefill** shipped in `v0.6.0` (`-b B` prefills the prompt once and clones GDN + KV state into `B` sequences). For persistent server mode (`--serve`), a compact radix prefix cache over `(Kchunk/Vchunk, Srec, Cstate)` checkpoints at block boundaries enables cross-request prefix reuse.
+
+### 2.3 FlashAttention, FlashDecoding, and FlashDecoding++
+- **FlashAttention-2 / Online Softmax**: Tiles attention in SRAM/L1d without materializing the `O(L)` score matrix.
+  - *Status in `cwen`*: **Shipped (`v0.3.0`)** — `Bc=64` L1d-resident online tiled softmax in `attention_heads_kv` eliminated `Attn_ag` (0 B vs 3 MiB @ 32k) with `double` running `l_sum`.
+- **FlashDecoding** (Split-K parallel decoding over sequence length `t`) & **FlashDecoding++** (unified-max async softmax):
+  - *Actionable takeaway for `cwen`*: With `NKV=4`, parallelizing `attention_heads_kv` over `NKV` uses at most 4 threads. On 16-core Zen 4/5 at long contexts (`pos >= 2048`), splitting `t` across threads (FlashDecoding split-K) and merging partial `(m_i, l_i, o_i)` online-softmax states scales attention to all 16 cores.
+
+### 2.4 Training-Free Sparse Attention & Asymmetric KV Quantization
+- **KIVI ([arXiv:2402.02750](https://arxiv.org/abs/2402.02750)) & KVQuant ([arXiv:2401.18079](https://arxiv.org/abs/2401.18079))**:
+  - Keys have channel-wise outliers; values have token-wise outliers; **token 0 (attention sink) must stay high precision**.
+  - *Status in `cwen`*: **Shipped (`v0.6.0`)** — `KV_SINK_TOKS = 4` stays in FP16 even under `CWEN_KV_Q8=1`.
+- **Sparse-V Online Attention Skipping** (from `maci0/agave`):
+  - Because `l_run[m]` in online softmax is monotonically non-decreasing, `tile_s[m][j] / l_run[m]` is a valid upper bound on final attention weight. Skipping `fmadd_vec_f32` when `tile_s[m][j] < 1e-6f * l_run[m]` (and skipping `kv_load_slot(Vc)` when all `KV_MUL` heads are below threshold) yields **+22.8% decode at 32k context with 0.00 PPL loss**.
+  - *Status*: **Planned for `v0.7.0`** (~15 LOC in `attention_heads_kv`).
+- **PlanarQuant 4-bit V + Boundary Layer Protection** (from `maci0/agave`):
+  - Keep `K` at `Q8_0` (protects attention routing), compress `V` to 4-bit using 16 fixed 2D Givens rotations per 32-elem block (256 FMAs/block, 2.5x cheaper than TurboQuant WHT-32's 640 FMAs) + f16 norm + 16-centroid Lloyd-Max codebook (`4.5 bpe`, 1.9x smaller than `Q8_0`, 3.8x smaller than FP16), keeping the first and last 2 of the 16 full-attention layers in FP16 V.
+  - *Status*: **Planned for `v0.7.0`**.
+- **ShadowKV ([arXiv:2410.21465](https://arxiv.org/abs/2410.21465)) & Norm/TriAttention KV Eviction ([arXiv:2604.04921](https://arxiv.org/abs/2604.04921))**:
+  - Pre-RoPE K is low-rank; keeping `sink=4` + `recent=128` + top-K middle positions by K-L2 norm or RoPE frequency alignment caps KV memory for infinite-length generation past `g_ctx`.
+  - *Status*: **Candidate for `v0.7.0`+**.
+
+### 2.5 CPU Quantized Kernels, Sparsity, and SSD Streaming
+- **T-MAC ([arXiv:2407.00088](https://arxiv.org/abs/2407.00088)) & LUT-LLM**:
+  - Table-lookup (`vpshufb`) mpGEMM shines for 1-bit to 3-bit weights where unpack+multiply is expensive. For 4-bit (`Q4_0`/`Q4_1`) and 5/6-bit (`Q5_K`/`Q6_K`) on x86 AVX2/AVX-512 VNNI, `Q8_0`/`Q8_K` integer `vpmaddubsw`/`vpdpbusd` already reaches ~8-11 GB/s per 2 cores and saturates DRAM bandwidth on multi-core Zen 4/5 without LUT table-build overhead.
+- **Hoisted Activation-Sparsity Bitmask GEMV (`BlockMask`, from `maci0/agave`)**:
+  - Post-SiLU FFN (`ffn_down`, 64 layers, 3.56 GiB) has ~40% near-zero activations. Scanning `x` once per GEMV (free inside `quant_x_q8_0`, which already computes `amax` per 32-elem block!) into `uint64_t smask[]` skips weight loads, unpack, and FMA/VNNI for blocks with `amax < threshold` across all `M` rows (**+21% CPU FFN** in `agave`).
+  - *Status*: **Planned for `v0.7.0`** (~60 LOC).
+- **Dynamic Physical-Core Topology Discovery** (from `maci0/agave`):
+  - Reading `/sys/devices/system/cpu/cpuN/topology/thread_siblings_list` avoids SMT sibling contention on DRAM-bound GEMV (**+8.3% median tok/s** on Zen 5, portable across Intel/AMD/ARM).
+  - *Status*: **Planned for `v0.7.0`** (~45 LOC).
+- **SSD Streaming (`O_DIRECT` + MRU vs LRU, from `maci0/agave` / Colibri)**:
+  - `pread()` + `O_DIRECT` bypasses OS page-cache/TLB-shootdown overhead (+21% SSD-streamed decode); any partial-RAM cache must use **MRU**, never LRU (LRU collapses to 0% hit rate on cyclic layer scans).
+
+### 2.6 Speculative Decoding (EAGLE-3, P-EAGLE, DSpark, FR-Spec)
+- **EAGLE-3 ([arXiv:2503.01840](https://arxiv.org/abs/2503.01840)) & P-EAGLE (2026)**:
+  - Multi-layer feature fusion + tree verification delivers up to 6.5x at `B=1`, but drops to ~1.38x at `B=64` (production batching already saturates compute, so spec decode is primarily a low-batch latency lever). P-EAGLE removes sequential drafter latency via parallel drafting (similar to `cwen`'s DFlash2 block-diffusion drafter).
+- **DSpark Confidence-Scheduled Verification Trimming ([arXiv:2607.05147](https://arxiv.org/abs/2607.05147))**:
+  - Tracks per-depth acceptance `c[k]` and trims `n_draft` once cumulative survival `prod(c[0..k]) < min_survival`, avoiding wasted linear-cost target verify steps on low-acceptance prose.
+  - *Status*: **Planned for `v0.7.0`** (~60 LOC).
+- **FR-Spec Frequency-Ranked Vocab Masking**:
+  - Restricting `DFlash2` draft `lm_head` GEMV to top-32K tokens cuts draft `lm_head` cost ~7.7x.
+
+### 2.7 Gated DeltaNet State Quantization, Hybrid Eviction, and 27B CPU Engines (2026)
+- **DAMP: Decay-Aware Mixed-Precision Recurrent-State Quantization ([arXiv:2608.27513](https://arxiv.org/html/2608.27513v1), Aug 2026)**:
+  - Evaluates recurrent-state quantization specifically on Gated DeltaNet (`Qwen3.6-35B`) and KDA. Uniform 8-bit state quantization accumulates recursive error across steps, whereas ranking key channels by quantization-error energy + decay persistence (after Hadamard rotation) retains near-FP32 accuracy at **9.9 bits/state (-69.1% state RAM, up to 2.01x faster GDN update, -10.9% full-model TPOT)**.
+  - *Actionable takeaway for `cwen`*: Validates our `CWEN_SREC_F16=1` (-50% RAM, `cos = 1.000000`) and shows how to reach ~10 bpe mixed-precision `Srec` (top-25% high-decay rows in FP16 + 75% in Q8_0) without recursive accuracy collapse.
+- **DeltaS: Reading Gated Linear Attention State for KV Cache Eviction (Kwon et al., 2026)**:
+  - In hybrid GDN + Full-Attention models, the GDN state drift `||Delta S||_F` (which `cwen` already computes as `delta[j] = beta_h * (v[j] - g * sk_raw[j])` inside `gdn_step`) measures how much new information each token chunk brings with ~1.9% overhead and zero proxy queries, beating position-, attention-, and KV-norm eviction by +2.1 to +5.6 points at half the KV budget.
+- **openset-llm (Nov-Dec 2026, Qwen3.8-27B on 8 GB CPU)**:
+  - Runs `Qwen3.8-27B` in compact ternary packing (`5.95 GB`) on an 8-core / 8 GB CPU at 17-20 tok/s via five pillars: (1) custom AVX-512/AVX2 low-bit kernels, (2) MTP speculative decoding, (3) fused long-context attention, (4) byte-identical multi-stream batching (`--multi N`), and (5) **agent-loop prefix resume** (continuing from the divergence point when a long prompt is resent with a new suffix).
+  - *Status in `cwen`*: Pillars 1-4 are shipped (`v0.2.0`–`v0.6.0`); Pillar 5 (agent-loop prefix/state resume in `--serve` frame server) is a high-ROI addition alongside RadixAttention prefix caching.
+- **Memory-Allocation Scaling Law (via `bycloud` / The AI Timeline)**:
+  - Below ~4B-8bit, weight precision dominates quality; at 27B+ scale, models tolerate KV quantization well and gain more from allocating RAM to longer generations and larger batches (`CWEN_KV_Q8=1` + `CWEN_SREC_F16=1` + `-b B`).
+
+### 2.8 CPU L1/L2/L3 Cache Residency (`maci0/cachelm` / LL3M)
+Auditing `maci0/cachelm` exposed five direct cache-hierarchy optimizations for `cwen` (`v0.7.0`):
+1. **Keep weight prefetch strictly NTA (`_MM_HINT_NTA`) even under `CWEN_RESIDENCY=1`**: Currently `CWEN_RESIDENCY=1` flips `g_pf_t0=1`, polluting L1/L2/L3 with 14.4 GiB of cold weights and evicting hot `x`/`xb`/`Q8act`/`Srec`/`Kchunk`/`Vchunk`. `cachelm` proved even T1 regresses (-0.7%).
+2. **Replace `g_pipe_pf` 1024-iteration 4 MiB prefetch loop with an 8-cache-line NTA layer-boundary kick**: Stays inside LFB/MSHR capacity instead of evicting the current layer's working set.
+3. **Fix THP `MADV_HUGEPAGE` timing + hot-state-first `mlock`**: Call `madvise(MADV_HUGEPAGE)` *before* `memset` in `alloc_state()` so `Srec`/`Srec16`/`Cstate` fault as 2 MiB hugepages (eliminating dTLB misses), raise `RLIMIT_MEMLOCK`, and lock hot state (`Srec`, `Cstate`, `Kchunk`/`Vchunk`, `Q8act`) before weights.
+4. **Asymmetric T0 prefetch for hot KV (`Kc`/`Vc`) and GDN `Sh` rows**: Prefetch `next_k`/`next_v` and `Sh + (i+2)*LSD` with `_MM_HINT_T0` so active state stays L1/L2-hot while weights stream NTA.
+5. **Contiguous 64B-aligned `hot_l1` decode struct + `.text.hot` I-cache packing**: Isolate decode-hot vectors from cold control scalars and pack hot kernels into `.text.hot` with `-falign-functions=64 -falign-jumps=32 -ffunction-sections -fdata-sections -Wl,--gc-sections` (skipping `-funroll-loops` and GCC PGO, which regressed -2.5% and -1.7% in `cachelm`).
+
+---
+
+## 3. Experiment Log (`v0.1.0` -> `v0.6.0`, Full 27B Geometry, AVX2 2-vCPU)
+
+| Milestone | Key Changes | 2T `tok/s` (exact) | 2T `tok/s` (`FAST_INT8`) | `Q6_K` B=16 GEMVB | Peak RSS (`STREAM`) | Status |
+|---|---|---:|---:|---:|---:|---|
+| `v0.1.0` | Baseline (`0c519c0`) | 0.213 | - | 10,997 ms | 1,969.6 MiB | Baseline |
+| `v0.2.0` | Pure SIMD `Q5_K`/`Q6_K`/AVX2 `CWENR`, 2xB `gemvb`, 2-pass GDN, `exp256`, `L_FULL=16` FP16 KV, `L_LIN=48` GDN, `CWEN_STREAM` | ~0.31 | - | 1,016 ms (10.82x) | 280.1 MiB (-85.8%) | Shipped |
+| `v0.3.0` | Fused layer OpenMP + inline residual, `CWEN_FAST_INT8=1`, `Bc=64` online attention, `CWEN_KV_Q8=1` | ~0.33 | 0.487 | 1,016 ms (10.82x) | 280.5 MiB (-85.8%) | Shipped |
+| `v0.4.0` | `CWEN_SREC_F16=1`, sub-block `CWEN_STREAM` + 4k `lm_head` strips, `Q4_1`/`Q5_K` + `gemvb` INT8 | 0.34 | 0.487 | 1,016 ms (10.82x) | **141.3 MiB (-92.8%)** | Shipped |
+| `v0.5.0` | `Q8_K` 256-weight superblocks (`Q5_K`/`Q6_K`) + 4-row `Q4_0`/`Q4_1` INT8 | **0.348 (1.63x)** | **0.593 (2.78x)** | **647.8 ms (16.98x)** | **144.3 MiB (-92.7%)** | Shipped |
+| `v0.6.0` | Multi-sequence batching (`-b B`) aggregate `tok/s`, shared-prefix prefill, sink-safe `KV_Q8` | **0.897 agg (B=4, 4.21x)** | **1.138 agg (B=8, 5.34x)** | **647.8 ms (16.98x)** | **144.4 MiB (B=1) / 698.9 MiB (B=8, 1.061 agg tok/s)** | Shipped |
+
+### Rejected / Negative Experiments (Do Not Repeat)
+1. **Naive `int16` `vpmaddwd` for default exact FP32 `Q5_K`/`Q6_K`**: ~15% faster than FP32 SIMD, but `max_abs` hit `2.5e-4` / `5.1e-4` (failing `tools/accept.py` `1e-4` gate). Kept default path exact FP32 SIMD (`max_abs <= 1.9e-5`) and moved integer dot to opt-in `CWEN_FAST_INT8=1` (`Q8_K` superblocks, `cos = 0.999983`, bit-exact tokens).
+2. **Naive `Q8_0` VNNI at `B=1` without `Q8_K` superblocks**: Per-16-element `cvtepi32_ps` made `Q6_K` slightly slower than FP32 (`202 vs 197 ms` in `v0.4.0`). Fixed in `v0.5.0` with `Q8_K` 256-weight integer accumulation (`98.2 ms`, 2.0x faster).
+3. **4-row multirow FP32 Q4 GEMV at `B=1`**: Regressed e2e tok/s due to concurrent DRAM stream thrashing (`docs/OPTIMIZE.md`), whereas 4-row **INT8** (`Q8act` is 4x smaller than FP32 `x`) gained +28% on `ffn_gate` and +29% on `attn_qkv`.
+4. **LRU eviction for partial-RAM weight streaming**: Collapses to 0% hit rate on cyclic 64-layer scans (`agave` benchmark); always use MRU or explicit sub-block `MADV_DONTNEED`.

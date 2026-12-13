@@ -178,9 +178,10 @@ static inline size_t srec_bytes(void) {
 }
 static float *Cstate; /* L_LIN * (CONV_K-1) * QKV_DIM (SoA per layer) */
 /* KV cache: compacted to L_FULL=16 full-attn layers, lazy KV_CHUNK slabs, FP16 default */
-enum { KV_F16=0, KV_F32=1, KV_Q8=2 };
+enum { KV_F16=0, KV_F32=1, KV_Q8=2, KV_SINK_TOKS=4 };
 static void *Kchunk[L_FULL][KV_MAX_CHUNKS];
 static void *Vchunk[L_FULL][KV_MAX_CHUNKS];
+static uint16_t *Ksink, *Vsink; /* FP16 attention-sink slots [L_FULL][KV_SINK_TOKS][NKV*HD] when KV_Q8 */
 static int g_kv_mode; /* KV_F16 (default), KV_F32 (CWEN_KV_F32=1), KV_Q8 (CWEN_KV_Q8=1) */
 static int g_stream_mode = -1; /* -1=auto, 0=resident, 1=stream (CWEN_STREAM) */
 static int g_streaming;        /* effective weight streaming flag */
@@ -225,7 +226,7 @@ static int Scfg_max_draft = 8;  /* block = 1 pending + up to N drafts */
 static int Scfg_min_draft = 2;  /* below this a block pass is not worth it */
 static int Scfg_cooldown = 8;   /* plain steps after repeated full rejects */
 static int Scfg_debug;          /* per-cycle speculation trace (CWEN_SPEC_DEBUG=1) */
-/* block scratch: per-position activations (aliased arena; Blogits only when spec_enabled) */
+/* block scratch: per-position activations (aliased arena; Blogits when spec_enabled or g_batch>1) */
 static int g_blk_bmax;
 static float *B_arena;
 static float *BXres, *Bxbn, *Bxb2, *Blogits;
@@ -236,6 +237,19 @@ static float *SnapS, *SnapC;    /* pre-block GDN snapshots (L_LIN, lazy-allocate
 static uint16_t *SnapS16;       /* FP16 pre-block GDN snapshot (when CWEN_SREC_F16=1) */
 static float *Rpl_qkv, *Rpl_ab, *Rpl_bb; /* saved linear inputs for zero-GEMV rollback */
 static int Rpl_bmax, spec_record_gdn;
+#define BATCH_MAX 8
+static int g_batch = 1;         /* -b B / CWEN_BATCH=B (1..BATCH_MAX) */
+typedef struct {
+  float    *Srec;
+  uint16_t *Srec16;
+  float    *Cstate;
+  void     *Kchunk[L_FULL][KV_MAX_CHUNKS];
+  void     *Vchunk[L_FULL][KV_MAX_CHUNKS];
+  uint16_t *Ksink;
+  uint16_t *Vsink;
+  int       pos;
+} BatchSeq;
+static BatchSeq *Bseq;          /* NULL when g_batch==1; [g_batch] when g_batch>1 */
 /* ---- n-gram counted map (llama.cpp ngram-cache style) ----
    Key of Scfg_n_key confirmed tokens -> {most recent continuation, hit
    count}. Updated from history as it grows; drafts by chained lookup (tail
@@ -5165,11 +5179,12 @@ static inline void gdn_head_f16(uint16_t *Sh, const float *q, const float *k,
    2-pass row-major fused update: Pass A reads Sh once to form sk_raw & delta;
    Pass B updates Sh in place and accumulates o[j] + gated RMSNorm inline.
    When out==NULL, skips q/o/RMSNorm for zero-GEMV speculative rollback. */
-static void gdn_step(int layer, float *qkv_mixed, float *z_row,
-                     float *decay, float *beta, float *out) {
+static void gdn_step_state(int layer, float *srec, uint16_t *srec16,
+                           float *qkv_mixed, float *z_row,
+                           float *decay, float *beta, float *out) {
   size_t loff = (size_t)lin_idx(layer)*LVH*LSD*LSD;
-  float *S = g_srec_f16 ? NULL : (Srec + loff);
-  uint16_t *S16 = g_srec_f16 ? (Srec16 + loff) : NULL;
+  float *S = g_srec_f16 ? NULL : (srec + loff);
+  uint16_t *S16 = g_srec_f16 ? (srec16 + loff) : NULL;
   const float scale = 1.f/sqrtf((float)LSD);
   const float *wn = (const float*)W[layer].ssm_norm.data;
   float *q0=qkv_mixed, *k0=qkv_mixed+LKH*LSD, *v0=qkv_mixed+2*LKH*LSD;
@@ -5385,6 +5400,10 @@ static void gdn_step(int layer, float *qkv_mixed, float *z_row,
   }
   /* ssm_out gemv is outside: must not call gemv from inside omp single */
 }
+static inline void gdn_step(int layer, float *qkv_mixed, float *z_row,
+                            float *decay, float *beta, float *out) {
+  gdn_step_state(layer, Srec, Srec16, qkv_mixed, z_row, decay, beta, out);
+}
 
 #if defined(__AVX2__)
 /* Transpose 8 channels x 4 taps of conv weights from AoS [8][4] to SoA [4][8]. */
@@ -5404,8 +5423,8 @@ static inline void conv_load_w8(const float *kw, __m256 *vw0, __m256 *vw1, __m25
 
 /* depthwise conv update: mixed QKV row in qkv_mixed, SoA Cstate [3][QKV_DIM],
    kernel [QKV_DIM][CONV_K] F32. Fuses silu256/silu512 in the same pass. */
-static void conv1d_update(int layer, float *qkv_mixed) {
-  float *cs = Cstate + (size_t)lin_idx(layer)*(CONV_K-1)*QKV_DIM;
+static void conv1d_update_state(int layer, float *cstate, float *qkv_mixed) {
+  float *cs = cstate + (size_t)lin_idx(layer)*(CONV_K-1)*QKV_DIM;
   float *s0 = cs, *s1 = cs + QKV_DIM, *s2 = cs + 2*QKV_DIM;
   const float *kw = (const float*)W[layer].ssm_conv.data;
 #if CWEN_IDEA_CONV_OMP
@@ -5447,6 +5466,9 @@ static void conv1d_update(int layer, float *qkv_mixed) {
     s0[c]=s1[c]; s1[c]=s2[c]; s2[c]=cur;
   }
 #endif
+}
+static inline void conv1d_update(int layer, float *qkv_mixed) {
+  conv1d_update_state(layer, Cstate, qkv_mixed);
 }
 
 /* ---- layers ----
@@ -6005,40 +6027,59 @@ static void layer_linear(int layer) {
   mlp(layer);
 }
 
-static void kv_ensure_chunk(int fi, int ci) {
-  if(Kchunk[fi][ci]) return;
+static inline size_t kv_slot_bytes(void) {
+  return (g_kv_mode==KV_F32)?(size_t)NKV*HD*sizeof(float)
+        :(g_kv_mode==KV_Q8) ?(size_t)NKV*(HD/QK4)*sizeof(block_q8_0)
+                            :(size_t)NKV*HD*sizeof(uint16_t);
+}
+static inline size_t kv_sink_bytes(void) {
+  return (size_t)L_FULL * KV_SINK_TOKS * NKV * HD * sizeof(uint16_t);
+}
+static void kv_ensure_chunk_arr(void *Kc[L_FULL][KV_MAX_CHUNKS],
+                                void *Vc[L_FULL][KV_MAX_CHUNKS], int fi, int ci) {
+  if(Kc[fi][ci]) return;
   int ntok=g_ctx-ci*KV_CHUNK;
   if(ntok>KV_CHUNK) ntok=KV_CHUNK;
-  size_t slot_bytes=(g_kv_mode==KV_F32)?(size_t)NKV*HD*sizeof(float)
-                   :(g_kv_mode==KV_Q8) ?(size_t)NKV*(HD/QK4)*sizeof(block_q8_0)
-                                       :(size_t)NKV*HD*sizeof(uint16_t);
-  size_t nbytes=((size_t)ntok*slot_bytes+63u)&~(size_t)63u;
-  Kchunk[fi][ci]=aligned_alloc(64,nbytes);
-  Vchunk[fi][ci]=aligned_alloc(64,nbytes);
-  if(!Kchunk[fi][ci]||!Vchunk[fi][ci]){fprintf(stderr,"oom (kv chunk)\n");exit(1);}
+  size_t nbytes=((size_t)ntok*kv_slot_bytes()+63u)&~(size_t)63u;
+  Kc[fi][ci]=aligned_alloc(64,nbytes);
+  Vc[fi][ci]=aligned_alloc(64,nbytes);
+  if(!Kc[fi][ci]||!Vc[fi][ci]){fprintf(stderr,"oom (kv chunk)\n");exit(1);}
 #ifdef MADV_HUGEPAGE
   if(g_residency){
-    madvise(Kchunk[fi][ci],nbytes,MADV_HUGEPAGE);
-    madvise(Vchunk[fi][ci],nbytes,MADV_HUGEPAGE);
+    madvise(Kc[fi][ci],nbytes,MADV_HUGEPAGE);
+    madvise(Vc[fi][ci],nbytes,MADV_HUGEPAGE);
   }
 #endif
 }
-static inline void kv_store_slot(int layer, int pos, const float *k, const float *v) {
-  int fi=full_idx(layer), ci=pos/KV_CHUNK, off=pos-ci*KV_CHUNK;
-  kv_ensure_chunk(fi,ci);
+static inline void kv_store_slot_arr(void *Kc[L_FULL][KV_MAX_CHUNKS],
+                                     void *Vc[L_FULL][KV_MAX_CHUNKS],
+                                     uint16_t *ksink, uint16_t *vsink,
+                                     int layer, int pos, const float *k, const float *v) {
+  int fi=full_idx(layer);
+  if(g_kv_mode==KV_Q8 && ksink && vsink && pos<KV_SINK_TOKS){
+    size_t el=((size_t)fi*KV_SINK_TOKS+(size_t)pos)*NKV*HD;
+    f32_to_f16_vec(ksink+el, k, NKV*HD);
+    f32_to_f16_vec(vsink+el, v, NKV*HD);
+    return;
+  }
+  int ci=pos/KV_CHUNK, off=pos-ci*KV_CHUNK;
+  kv_ensure_chunk_arr(Kc,Vc,fi,ci);
   if(g_kv_mode==KV_F32){
     size_t el=(size_t)off*NKV*HD;
-    memcpy((float*)Kchunk[fi][ci]+el, k, NKV*HD*sizeof(float));
-    memcpy((float*)Vchunk[fi][ci]+el, v, NKV*HD*sizeof(float));
+    memcpy((float*)Kc[fi][ci]+el, k, NKV*HD*sizeof(float));
+    memcpy((float*)Vc[fi][ci]+el, v, NKV*HD*sizeof(float));
   } else if(g_kv_mode==KV_Q8){
     size_t boff=(size_t)off*NKV*(HD/QK4);
-    f32_to_q8_vec((block_q8_0*)Kchunk[fi][ci]+boff, k, NKV*HD);
-    f32_to_q8_vec((block_q8_0*)Vchunk[fi][ci]+boff, v, NKV*HD);
+    f32_to_q8_vec((block_q8_0*)Kc[fi][ci]+boff, k, NKV*HD);
+    f32_to_q8_vec((block_q8_0*)Vc[fi][ci]+boff, v, NKV*HD);
   } else {
     size_t el=(size_t)off*NKV*HD;
-    f32_to_f16_vec((uint16_t*)Kchunk[fi][ci]+el, k, NKV*HD);
-    f32_to_f16_vec((uint16_t*)Vchunk[fi][ci]+el, v, NKV*HD);
+    f32_to_f16_vec((uint16_t*)Kc[fi][ci]+el, k, NKV*HD);
+    f32_to_f16_vec((uint16_t*)Vc[fi][ci]+el, v, NKV*HD);
   }
+}
+static inline void kv_store_slot(int layer, int pos, const float *k, const float *v) {
+  kv_store_slot_arr(Kchunk, Vchunk, Ksink, Vsink, layer, pos, k, v);
 }
 static inline void fmadd_vec_f32(float *restrict o, const float *restrict v, float a, int n) {
   int i=0;
@@ -6082,9 +6123,12 @@ static inline const float *kv_load_slot(const void *chunk, int kv_mode,
 
 /* causal GQA heads at sequence position pos: online tiled FlashAttention-style
    softmax over KV[t0..pos], sigmoid-gated, output NH*HD into yout. Shared by
-   serial, block, and MTP. Tiles of Bc=64 stay in L1d with zero heap score
-   scratch; every K and V slot streams and dequants once per KV group. */
+   serial, block, batched, and MTP. Tiles of Bc=64 stay in L1d with zero heap
+   score scratch; every K and V slot streams and dequants once per KV group.
+   When kv_mode==KV_Q8 and ksink/vsink are non-NULL, positions < KV_SINK_TOKS
+   are read from the FP16 attention-sink buffer so sink outliers never quantize. */
 static void attention_heads_kv(void *const *Kc,void *const *Vc,int chunk_len,int kv_mode,
+                               const uint16_t *ksink,const uint16_t *vsink,
                                int t0,int pos,
                                const float *qin,const float *gatein,float *yout) {
   enum { KV_MUL = NH / NKV, ATTN_BC = 64 };
@@ -6116,7 +6160,13 @@ static void attention_heads_kv(void *const *Kc,void *const *Vc,int chunk_len,int
 
       /* 1. Stream K tile once per KV group and score all KV_MUL heads */
       for(int j=0;j<tlen;j++){
-        const float *k=kv_load_slot(Kc[ci],kv_mode,off0+j,hkv,kvbuf);
+        const float *k;
+        if(kv_mode==KV_Q8 && ksink && b+j<KV_SINK_TOKS){
+          f16_to_f32_vec(kvbuf, ksink+((size_t)(b+j)*NKV+(size_t)hkv)*HD, HD);
+          k=kvbuf;
+        } else {
+          k=kv_load_slot(Kc[ci],kv_mode,off0+j,hkv,kvbuf);
+        }
         for(int m=0;m<KV_MUL;m++)
           tile_s[m][j]=dot_f32(qin+(size_t)(hkv*KV_MUL+m)*HD,k,HD)*scale;
       }
@@ -6168,7 +6218,13 @@ static void attention_heads_kv(void *const *Kc,void *const *Vc,int chunk_len,int
 
       /* 3. Stream V tile once per KV group (j outer, m inner) */
       for(int j=0;j<tlen;j++){
-        const float *vv=kv_load_slot(Vc[ci],kv_mode,off0+j,hkv,kvbuf);
+        const float *vv;
+        if(kv_mode==KV_Q8 && vsink && b+j<KV_SINK_TOKS){
+          f16_to_f32_vec(kvbuf, vsink+((size_t)(b+j)*NKV+(size_t)hkv)*HD, HD);
+          vv=kvbuf;
+        } else {
+          vv=kv_load_slot(Vc[ci],kv_mode,off0+j,hkv,kvbuf);
+        }
         for(int m=0;m<KV_MUL;m++)
           fmadd_vec_f32(og+(size_t)m*HD,vv,tile_s[m][j],HD);
       }
@@ -6201,7 +6257,9 @@ static void attention_heads_kv(void *const *Kc,void *const *Vc,int chunk_len,int
 
 static void attention_heads(int layer,int pos,const float *qin,const float *gatein,float *yout) {
   int fi=full_idx(layer);
-  attention_heads_kv(Kchunk[fi],Vchunk[fi],KV_CHUNK,g_kv_mode,0,pos,qin,gatein,yout);
+  const uint16_t *ks=Ksink?(Ksink+(size_t)fi*KV_SINK_TOKS*NKV*HD):NULL;
+  const uint16_t *vs=Vsink?(Vsink+(size_t)fi*KV_SINK_TOKS*NKV*HD):NULL;
+  attention_heads_kv(Kchunk[fi],Vchunk[fi],KV_CHUNK,g_kv_mode,ks,vs,0,pos,qin,gatein,yout);
 }
 
 static void layer_full(int layer) {
@@ -7185,7 +7243,7 @@ static void mtp_step(int token_id,int pos,const float *h_target,float *out_h){
   memcpy(NKc+(size_t)pos*NKV*HD,Nkh,NKV*HD*sizeof(float));
   memcpy(NVc+(size_t)pos*NKV*HD,Nvh,NKV*HD*sizeof(float));
   { void *kc1=NKc, *vc1=NVc;
-    attention_heads_kv(&kc1,&vc1,0,KV_F32,1,pos,Nqh,Ngq,Nao); }
+    attention_heads_kv(&kc1,&vc1,0,KV_F32,NULL,NULL,1,pos,Nqh,Ngq,Nao); }
 
   gemv(&NW.wo,Nao,Nop);
   residual_add(Nresid,Nop,H);
@@ -8057,16 +8115,24 @@ static void alloc_state(void) {
   }
   memset(g_srec_f16?(void*)Srec16:(void*)Srec,0,srec_bytes());
   memset(Cstate,0,(size_t)L_LIN*QKV_DIM*(CONV_K-1)*sizeof(float));
-  /* Target KV cache (Kchunk/Vchunk) is allocated lazily in KV_CHUNK slabs on first write. */
+  /* Target KV cache (Kchunk/Vchunk) is allocated lazily in KV_CHUNK slabs on first write.
+     When CWEN_KV_Q8=1, keep the first KV_SINK_TOKS=4 positions in FP16 so attention-sink
+     outliers never degrade under 8-bit quantization. */
+  if(g_kv_mode==KV_Q8){
+    Ksink=aligned_alloc(64,ALIGN64(kv_sink_bytes()));
+    Vsink=aligned_alloc(64,ALIGN64(kv_sink_bytes()));
+    if(!Ksink||!Vsink){fprintf(stderr,"oom (kv sink)\n");exit(1);}
+  }
   if(mtp_use){
     NKc=aligned_alloc(64,ALIGN64((size_t)g_ctx*NKV*HD*sizeof(float)));
     NVc=aligned_alloc(64,ALIGN64((size_t)g_ctx*NKV*HD*sizeof(float)));
     if(!NKc||!NVc){fprintf(stderr,"oom (nextn kv)\n");exit(1);}
   }
-  /* Block scratch: sized to PF_CHUNK when spec=0, or max(PF_CHUNK, max_draft+1) when spec=1.
+  /* Block scratch: sized to max(PF_CHUNK, max_draft+1, g_batch).
      Non-overlapping per-phase buffers alias a single 2*B*I arena. */
   g_blk_bmax=PF_CHUNK;
   if(spec_enabled && Scfg_max_draft+1>g_blk_bmax) g_blk_bmax=Scfg_max_draft+1;
+  if(g_batch>g_blk_bmax) g_blk_bmax=g_batch;
   size_t B=(size_t)g_blk_bmax;
   size_t Zh=(size_t)LVH*LSD, Qo=(size_t)NH*HD, Ko=(size_t)NKV*HD;
   BXres=aligned_alloc(64,ALIGN64(B*H*sizeof(float)));
@@ -8099,8 +8165,27 @@ static void alloc_state(void) {
     Byatt =B_arena+off; off+=ALIGN16(B*Qo);
     assert(off<=arena_f);
   }
+  if(g_batch>1){
+    Blogits=aligned_alloc(64,ALIGN64((size_t)g_batch*V*sizeof(float)));
+    Bseq=calloc((size_t)g_batch,sizeof(BatchSeq));
+    if(!Blogits||!Bseq){fprintf(stderr,"oom (batch)\n");exit(1);}
+    for(int s=1;s<g_batch;s++){
+      if(g_srec_f16) Bseq[s].Srec16=aligned_alloc(64,ALIGN64(srec_bytes()));
+      else           Bseq[s].Srec  =aligned_alloc(64,ALIGN64(srec_bytes()));
+      Bseq[s].Cstate=aligned_alloc(64,ALIGN64((size_t)L_LIN*QKV_DIM*(CONV_K-1)*sizeof(float)));
+      if(!(g_srec_f16?(void*)Bseq[s].Srec16:(void*)Bseq[s].Srec)||!Bseq[s].Cstate){
+        fprintf(stderr,"oom (batch state)\n");exit(1);
+      }
+      if(g_kv_mode==KV_Q8){
+        Bseq[s].Ksink=aligned_alloc(64,ALIGN64(kv_sink_bytes()));
+        Bseq[s].Vsink=aligned_alloc(64,ALIGN64(kv_sink_bytes()));
+        if(!Bseq[s].Ksink||!Bseq[s].Vsink){fprintf(stderr,"oom (batch kv sink)\n");exit(1);}
+      }
+    }
+    return;
+  }
   if(!spec_enabled) return;
-  /* Blogits only exists when speculation is enabled; SnapS/SnapC/Rpl_* lazy-allocate on first draft. */
+  /* Blogits only exists when speculation or batching is enabled; SnapS/SnapC/Rpl_* lazy-allocate on first draft. */
   Blogits=aligned_alloc(64,ALIGN64((size_t)(Scfg_max_draft+1)*V*sizeof(float)));
   if(!Blogits){fprintf(stderr,"oom (blogits)\n");exit(1);}
   /* n-gram counted map: drafting aid when no trained drafter is loaded */
@@ -8159,6 +8244,22 @@ static void free_state(void) {
       free(Kchunk[fi][ci]); Kchunk[fi][ci]=NULL;
       free(Vchunk[fi][ci]); Vchunk[fi][ci]=NULL;
     }
+  if(Bseq){
+    for(int s=0;s<g_batch;s++){
+      for(int fi=0;fi<L_FULL;fi++)
+        for(int ci=0;ci<KV_MAX_CHUNKS;ci++){
+          free(Bseq[s].Kchunk[fi][ci]); Bseq[s].Kchunk[fi][ci]=NULL;
+          free(Bseq[s].Vchunk[fi][ci]); Bseq[s].Vchunk[fi][ci]=NULL;
+        }
+      if(s>0){
+        free(Bseq[s].Srec); free(Bseq[s].Srec16);
+        free(Bseq[s].Cstate);
+        free(Bseq[s].Ksink); free(Bseq[s].Vsink);
+      }
+    }
+    free(Bseq); Bseq=NULL;
+  }
+  free(Ksink); Ksink=NULL; free(Vsink); Vsink=NULL;
   free(logits); logits=NULL;
   free(Srec); Srec=NULL; free(Srec16); Srec16=NULL;
   free(Cstate); Cstate=NULL;
@@ -8238,6 +8339,13 @@ static void residency_init(void){
   if(Srec){thp_hint(Srec,srec_bytes());}
   if(Srec16){thp_hint(Srec16,srec_bytes());}
   if(Cstate){thp_hint(Cstate,(size_t)L_LIN*QKV_DIM*(CONV_K-1)*4);}
+  if(Bseq){
+    for(int s=1;s<g_batch;s++){
+      if(Bseq[s].Srec) thp_hint(Bseq[s].Srec,srec_bytes());
+      if(Bseq[s].Srec16) thp_hint(Bseq[s].Srec16,srec_bytes());
+      if(Bseq[s].Cstate) thp_hint(Bseq[s].Cstate,(size_t)L_LIN*QKV_DIM*(CONV_K-1)*4);
+    }
+  }
 #endif
   if(g_streaming) return; /* streaming mode intentionally evicts weight pages */
   if(Gmap&&Gmap_len){
@@ -8272,7 +8380,7 @@ static void residency_init(void){
    knob is missing, export the tuned defaults plus the CWEN_OMPREEXEC marker
    and re-exec once; the second pass starts with a complete environment.
    Runs before load_model, so nothing expensive is redone. */
-/* CWEN_CTX runtime cap + CWEN_ROPE_YARN + CWEN_KV_F32/CWEN_KV_Q8 + CWEN_SREC_F16 + CWEN_STREAM;
+/* CWEN_CTX runtime cap + CWEN_ROPE_YARN + CWEN_KV_F32/CWEN_KV_Q8 + CWEN_SREC_F16 + CWEN_STREAM + CWEN_BATCH;
    fail fast here so allocation sizes and every sequence bound agree from the start. */
 static void rope_env_init(void) {
   int v, kv_f32=0, kv_q8=0;
@@ -8291,6 +8399,11 @@ static void rope_env_init(void) {
   if(env_int("CWEN_STREAM",&v)){
     if(v!=0&&v!=1){fprintf(stderr,"cwen: CWEN_STREAM must be 0 or 1\n");exit(1);}
     g_stream_mode=v;
+  }
+  if(env_int("CWEN_BATCH",&v)){
+    if(v<1||v>BATCH_MAX){
+      fprintf(stderr,"cwen: CWEN_BATCH must be in [1,%d]\n",BATCH_MAX);exit(1);}
+    g_batch=v;
   }
   const char *y=getenv("CWEN_ROPE_YARN");
   if(y&&y[0]){
@@ -8311,7 +8424,7 @@ static void rope_env_init(void) {
       fprintf(stderr,"cwen: CWEN_ROPE_YARN values out of range\n");exit(1);}
     g_yarn_on=1;
   }
-  const char *kv_str=g_kv_mode==KV_F32?"f32":(g_kv_mode==KV_Q8?"q8_0":"f16");
+  const char *kv_str=g_kv_mode==KV_F32?"f32":(g_kv_mode==KV_Q8?"q8_0(sink4)":"f16");
   fprintf(stderr,"ctx: %d%s (kv=%s%s)\n",g_ctx,g_yarn_on?" (yaRN)":"",kv_str,
           g_srec_f16?", srec=f16":"");
 }
@@ -9256,6 +9369,201 @@ static int generate_tokens(const int *tokens, int n_tok, int n_gen,
   return n;
 }
 
+/* ---- multi-sequence batched decode (-b B / CWEN_BATCH=B, B = 1..BATCH_MAX) ----
+   Amortizes weight reads across B independent decode sequences via gemvb while
+   keeping each sequence's GDN state (Srec/Cstate) and KV cache isolated. */
+static void layer_linear_batch(int layer, int B) {
+  size_t Zh=(size_t)LVH*LSD;
+  for(int s=0;s<B;s++)
+    rmsnorm(Bxbn+(size_t)s*H,BXres+(size_t)s*H,(const float*)W[layer].attn_norm.data,H);
+  stream_evict(&W[layer].attn_norm);
+  gemvb(&W[layer].qkv,Bxbn,H,Bqkvb,QKV_DIM,B); stream_evict(&W[layer].qkv);
+  gemvb(&W[layer].gate_z,Bxbn,H,Bzb,(int)Zh,B); stream_evict(&W[layer].gate_z);
+  gemvb(&W[layer].ssm_alpha,Bxbn,H,Sab,LVH,B); stream_evict(&W[layer].ssm_alpha);
+  gemvb(&W[layer].ssm_beta,Bxbn,H,Sbb,LVH,B); stream_evict(&W[layer].ssm_beta);
+  stream_prefetch(&W[layer].ssm_out);
+  const float *dt=(const float*)W[layer].ssm_dt.data;
+  const float *A=(const float*)W[layer].ssm_a.data;
+  for(int s=0;s<B;s++)
+    for(int i=0;i<LVH;i++){
+      Sab[(size_t)s*LVH+i]=A[i]*softplus(Sab[(size_t)s*LVH+i]+dt[i]);
+      Sbb[(size_t)s*LVH+i]=sigmoid(Sbb[(size_t)s*LVH+i]);
+    }
+  for(int s=0;s<B;s++){
+    conv1d_update_state(layer,Bseq[s].Cstate,Bqkvb+(size_t)s*QKV_DIM);
+    gdn_step_state(layer,Bseq[s].Srec,Bseq[s].Srec16,
+                   Bqkvb+(size_t)s*QKV_DIM,Bzb+(size_t)s*Zh,
+                   Sab+(size_t)s*LVH,Sbb+(size_t)s*LVH,Bgdno+(size_t)s*Zh);
+  }
+  gemvb(&W[layer].ssm_out,Bgdno,(int)Zh,Bxb2,H,B);
+  if(g_streaming){
+    stream_evict(&W[layer].ssm_out); stream_evict(&W[layer].ssm_a);
+    stream_evict(&W[layer].ssm_dt); stream_evict(&W[layer].ssm_conv);
+    stream_evict(&W[layer].ssm_norm);
+  }
+  for(int s=0;s<B;s++){
+    residual_add(BXres+(size_t)s*H,Bxb2+(size_t)s*H,H);
+    rmsnorm(Bxbn+(size_t)s*H,BXres+(size_t)s*H,(const float*)W[layer].post_norm.data,H);
+  }
+  stream_evict(&W[layer].post_norm);
+  mlp_blk(layer,B);
+}
+
+static void layer_full_batch(int layer, int B, const int *positions) {
+  size_t Qo=(size_t)NH*HD, Ko=(size_t)NKV*HD;
+  int fi=full_idx(layer);
+  for(int s=0;s<B;s++)
+    rmsnorm(Bxbn+(size_t)s*H,BXres+(size_t)s*H,(const float*)W[layer].attn_norm.data,H);
+  stream_evict(&W[layer].attn_norm);
+  gemvb(&W[layer].wq,Bxbn,H,Bqfull,(int)(Qo*2),B); stream_evict(&W[layer].wq);
+  for(int s=0;s<B;s++)
+    for(int h=0;h<NH;h++){
+      memcpy(Bqh+(size_t)s*Qo+h*HD,    Bqfull+(size_t)s*Qo*2+h*HD*2,    HD*sizeof(float));
+      memcpy(Bgateq+(size_t)s*Qo+h*HD, Bqfull+(size_t)s*Qo*2+h*HD*2+HD, HD*sizeof(float));
+    }
+  if(dual_mat_ok(&W[layer].wk,&W[layer].wv))
+    gemvb_dual_same_shape(&W[layer].wk,&W[layer].wv,Bxbn,H,Bkh,(int)Ko,Bvh,(int)Ko,B);
+  else {
+    gemvb(&W[layer].wk,Bxbn,H,Bkh,(int)Ko,B);
+    gemvb(&W[layer].wv,Bxbn,H,Bvh,(int)Ko,B);
+  }
+  stream_evict(&W[layer].wk); stream_evict(&W[layer].wv);
+  stream_prefetch(&W[layer].wo);
+  const float *qn=(const float*)W[layer].q_norm.data;
+  const float *kn=(const float*)W[layer].k_norm.data;
+  for(int s=0;s<B;s++){
+    float *qs=Bqh+(size_t)s*Qo, *ks=Bkh+(size_t)s*Ko;
+    int pos=positions[s];
+    for(int h=0;h<NH;h++) rmsnorm(qs+h*HD,qs+h*HD,qn,HD);
+    for(int h=0;h<NKV;h++) rmsnorm(ks+h*HD,ks+h*HD,kn,HD);
+    rope_apply(qs,NH,pos);
+    rope_apply(ks,NKV,pos);
+    kv_store_slot_arr(Bseq[s].Kchunk,Bseq[s].Vchunk,Bseq[s].Ksink,Bseq[s].Vsink,
+                      layer,pos,ks,Bvh+(size_t)s*Ko);
+    const uint16_t *ksink_l=Bseq[s].Ksink?(Bseq[s].Ksink+(size_t)fi*KV_SINK_TOKS*NKV*HD):NULL;
+    const uint16_t *vsink_l=Bseq[s].Vsink?(Bseq[s].Vsink+(size_t)fi*KV_SINK_TOKS*NKV*HD):NULL;
+    attention_heads_kv(Bseq[s].Kchunk[fi],Bseq[s].Vchunk[fi],KV_CHUNK,g_kv_mode,
+                       ksink_l,vsink_l,0,pos,qs,Bgateq+(size_t)s*Qo,Byatt+(size_t)s*Qo);
+  }
+  gemvb(&W[layer].wo,Byatt,(int)Qo,Bxb2,H,B);
+  if(g_streaming){
+    stream_evict(&W[layer].wo);
+    stream_evict(&W[layer].q_norm); stream_evict(&W[layer].k_norm);
+  }
+  for(int s=0;s<B;s++){
+    residual_add(BXres+(size_t)s*H,Bxb2+(size_t)s*H,H);
+    rmsnorm(Bxbn+(size_t)s*H,BXres+(size_t)s*H,(const float*)W[layer].post_norm.data,H);
+  }
+  stream_evict(&W[layer].post_norm);
+  mlp_blk(layer,B);
+}
+
+static void forward_batch(const int *toks, int *positions, int B) {
+  assert(B>=1&&B<=g_blk_bmax);
+  assert(Blogits!=NULL&&Bseq!=NULL);
+  for(int s=0;s<B;s++){
+    assert(positions[s]>=0&&positions[s]<g_ctx);
+    if(toks[s]<0||toks[s]>=V){
+      fprintf(stderr,"token id %d out of range [0,%d)\n",toks[s],V);exit(1);
+    }
+    embed_token_to(toks[s],BXres+(size_t)s*H);
+  }
+  for(int l=0;l<L;l++){
+    if(W[l].is_linear) layer_linear_batch(l,B);
+    else layer_full_batch(l,B,positions);
+    if(g_streaming && l+1<L)
+      stream_prefetch(W[l+1].is_linear ? &W[l+1].qkv : &W[l+1].wq);
+  }
+  for(int s=0;s<B;s++){
+    rmsnorm(Bxbn+(size_t)s*H,BXres+(size_t)s*H,(const float*)output_norm.data,H);
+    Bseq[s].pos=positions[s];
+  }
+  gemvb_lm_head(Bxbn,Blogits,B);
+}
+
+/* Wire Bseq[0] to seq 0's prefilled state and clone the prefix into Bseq[1..B-1]. */
+static void batch_init_from_seq0(int B) {
+  Bseq[0].Srec=Srec;
+  Bseq[0].Srec16=Srec16;
+  Bseq[0].Cstate=Cstate;
+  Bseq[0].Ksink=Ksink;
+  Bseq[0].Vsink=Vsink;
+  Bseq[0].pos=pos_n;
+  for(int fi=0;fi<L_FULL;fi++)
+    for(int ci=0;ci<KV_MAX_CHUNKS;ci++){
+      Bseq[0].Kchunk[fi][ci]=Kchunk[fi][ci]; Kchunk[fi][ci]=NULL;
+      Bseq[0].Vchunk[fi][ci]=Vchunk[fi][ci]; Vchunk[fi][ci]=NULL;
+    }
+  size_t cs_bytes=(size_t)L_LIN*QKV_DIM*(CONV_K-1)*sizeof(float);
+  size_t sb_slot=kv_slot_bytes();
+  for(int s=1;s<B;s++){
+    Bseq[s].pos=Bseq[0].pos;
+    if(g_srec_f16) snap_copy(Bseq[s].Srec16,Bseq[0].Srec16,srec_bytes());
+    else           snap_copy(Bseq[s].Srec,  Bseq[0].Srec,  srec_bytes());
+    memcpy(Bseq[s].Cstate,Bseq[0].Cstate,cs_bytes);
+    if(g_kv_mode==KV_Q8){
+      memcpy(Bseq[s].Ksink,Bseq[0].Ksink,kv_sink_bytes());
+      memcpy(Bseq[s].Vsink,Bseq[0].Vsink,kv_sink_bytes());
+    }
+    for(int fi=0;fi<L_FULL;fi++)
+      for(int ci=0;ci<KV_MAX_CHUNKS;ci++){
+        if(!Bseq[0].Kchunk[fi][ci]) continue;
+        kv_ensure_chunk_arr(Bseq[s].Kchunk,Bseq[s].Vchunk,fi,ci);
+        int ncopy=(Bseq[0].pos+1)-ci*KV_CHUNK;
+        if(ncopy>KV_CHUNK) ncopy=KV_CHUNK;
+        if(ncopy>0){
+          size_t nb=(size_t)ncopy*sb_slot;
+          memcpy(Bseq[s].Kchunk[fi][ci],Bseq[0].Kchunk[fi][ci],nb);
+          memcpy(Bseq[s].Vchunk[fi][ci],Bseq[0].Vchunk[fi][ci],nb);
+        }
+      }
+  }
+}
+
+static void generate_tokens_batch(const int *tokens, int n_tok, int n_gen, int B) {
+  prefill_forward(tokens,n_tok);
+  batch_init_from_seq0(B);
+  size_t stride=(size_t)(n_gen>0?n_gen:1);
+  int *out=malloc((size_t)B*stride*sizeof(int));
+  if(!out){fprintf(stderr,"oom (batch out)\n");exit(1);}
+  int cur_toks[BATCH_MAX], positions[BATCH_MAX];
+  int emitted=0;
+  if(n_gen>0 && Bseq[0].pos+1<g_ctx){
+    int first=argmax_logits();
+    for(int s=0;s<B;s++){
+      out[(size_t)s*stride]=first;
+      cur_toks[s]=first;
+    }
+    emitted=1;
+  }
+  struct timespec t0, t1;
+  clock_gettime(CLOCK_MONOTONIC,&t0);
+  for(int g=1;g<n_gen;g++){
+    if(Bseq[0].pos+1>=g_ctx) break;
+    for(int s=0;s<B;s++) positions[s]=Bseq[s].pos+1;
+    forward_batch(cur_toks,positions,B);
+    for(int s=0;s<B;s++){
+      int next=argmax_of(Blogits+(size_t)s*V);
+      out[(size_t)s*stride+(size_t)g]=next;
+      cur_toks[s]=next;
+    }
+    emitted++;
+  }
+  clock_gettime(CLOCK_MONOTONIC,&t1);
+  for(int s=0;s<B;s++){
+    printf("seq %d:",s);
+    for(int g=0;g<emitted;g++) printf(" %d",out[(size_t)s*stride+(size_t)g]);
+    putchar('\n');
+  }
+  warn_ctx_short(emitted,n_gen);
+  double dt=(double)(t1.tv_sec-t0.tv_sec)+1e-9*(double)(t1.tv_nsec-t0.tv_nsec);
+  int decode_steps=emitted>1?emitted-1:0;
+  double agg=(decode_steps>0&&dt>0.0)?(double)(B*decode_steps)/dt:0.0;
+  fprintf(stderr,"batch=%d steps=%d total_tok=%d agg_tok_s=%.3f per_seq_tok_s=%.3f\n",
+          B,emitted,B*emitted,agg,agg/(double)B);
+  free(out);
+}
+
 /* Reply frames are the server's only output. SIGPIPE covers a closed pipe;
    reaching a failed fwrite means real I/O trouble (redirected stdout on a
    full disk, closed fd), and continuing would drop tokens while reporting
@@ -9303,6 +9611,8 @@ static void run_usage(FILE *out) {
     "\n"
     "Options:\n"
     "  -h, --help              this help\n"
+    "  -b, --batch B           batched decode across B sequences (1..8, default 1;\n"
+    "                          overrides CWEN_BATCH)\n"
     "  -d, --draft-tokens N    speculate up to N drafted tokens per verify\n"
     "                          block (1..15); implies CWEN_SPEC=1 and\n"
     "                          overrides CWEN_SPEC_MAX_DRAFT. Alias:\n"
@@ -9315,9 +9625,10 @@ static void run_usage(FILE *out) {
     "  CWEN_REPACK=FILE       CWENR sidecar (auto: MODEL with .cwenr)\n"
     "  CWEN_OMP_THREADS=N     OpenMP threads (OMP_NUM_THREADS wins)\n"
     "  CWEN_SERVER=1          persistent binary-frame server on stdin/stdout\n"
+    "  CWEN_BATCH=B           batched decode sequences, 1..8 (default 1)\n"
     "  CWEN_CTX=N             context window, 64..32768 (default 4096)\n"
     "  CWEN_KV_F32=1          store KV cache in FP32 instead of FP16\n"
-    "  CWEN_KV_Q8=1           store KV cache in Q8_0 (int8) instead of FP16\n"
+    "  CWEN_KV_Q8=1           store KV cache in Q8_0 (int8) with FP16 sink4\n"
     "  CWEN_SREC_F16=1        store GDN recurrent state in FP16 (-50%% RAM)\n"
     "  CWEN_STREAM=0|1        force resident (0) or streaming (1) weights\n"
     "                         (unset = auto when model > 75%% MemAvailable)\n"
@@ -9347,13 +9658,15 @@ int main(int argc, char **argv) {
   int n_predict=16;
   const char *pos[3]; int npos=0;
   int draft_tokens=-1; /* -1 = flag absent; env knobs stay in charge */
+  int batch_arg=-1;    /* -1 = flag absent; CWEN_BATCH stays in charge */
   for(int i=1;i<argc;i++){
     const char *a=argv[i];
     if(!strcmp(a,"-h")||!strcmp(a,"--help")){run_usage(stdout);return 0;}
     if(a[0]=='-'&&a[1]){
       int is_draft=!strcmp(a,"-d")||!strcmp(a,"--draft-tokens")
                    ||!strcmp(a,"--spec-draft-n-max");
-      if(!is_draft){
+      int is_batch=!strcmp(a,"-b")||!strcmp(a,"--batch");
+      if(!is_draft&&!is_batch){
         fprintf(stderr,"cwen: unknown option '%s'\n\n",a);
         run_usage(stderr); return 2;
       }
@@ -9361,7 +9674,8 @@ int main(int argc, char **argv) {
         fprintf(stderr,"cwen: %s requires a value\n\n",a);
         run_usage(stderr); return 2;
       }
-      draft_tokens=arg_int_range(argv[++i],1,SPEC_BMAX-1,"cwen: ",a);
+      if(is_batch) batch_arg=arg_int_range(argv[++i],1,BATCH_MAX,"cwen: ",a);
+      else         draft_tokens=arg_int_range(argv[++i],1,SPEC_BMAX-1,"cwen: ",a);
       continue;
     }
     if(npos>=3){
@@ -9385,6 +9699,7 @@ int main(int argc, char **argv) {
     if(env_int("CWEN_PIPE_PF",&v)) g_pipe_pf=v;
   }
   rope_env_init();
+  if(batch_arg>0) g_batch=batch_arg;
   int server_mode=0;
   env_bool("CWEN_SERVER",&server_mode); /* fail fast before the model load */
   dump_dir_preflight();                 /* same: bad CWEN_DUMP dies here */
@@ -9402,6 +9717,20 @@ int main(int argc, char **argv) {
     Scfg_max_draft=draft_tokens;
     spec_enabled=1;
     if(Scfg_min_draft>Scfg_max_draft) Scfg_min_draft=Scfg_max_draft;
+  }
+  if(g_batch>1){
+    if(spec_enabled){
+      fprintf(stderr,"cwen: -b / CWEN_BATCH > 1 is incompatible with speculation (-d / CWEN_SPEC / CWEN_DFLASH)\n");
+      return 2;
+    }
+    if(server_mode){
+      fprintf(stderr,"cwen: -b / CWEN_BATCH > 1 is incompatible with CWEN_SERVER=1\n");
+      return 2;
+    }
+    if(dump_dir()&&dump_dir()[0]){
+      fprintf(stderr,"cwen: -b / CWEN_BATCH > 1 is incompatible with CWEN_DUMP\n");
+      return 2;
+    }
   }
   load_model(model);
   if(dflash_on) load_dflash(dfpath);
@@ -9457,8 +9786,12 @@ int main(int argc, char **argv) {
   if(n_tok<1){fprintf(stderr,"cwen: %s: no tokens in prompt\n",ids_path);free_state();return 1;}
 
   fprintf(stderr,"prefill %d tokens...\n",n_tok);
-  int emitted=generate_tokens(tokens,n_tok,n_predict,sink_print,NULL);
-  if(emitted>0) putchar('\n');
+  if(g_batch>1){
+    generate_tokens_batch(tokens,n_tok,n_predict,g_batch);
+  } else {
+    int emitted=generate_tokens(tokens,n_tok,n_predict,sink_print,NULL);
+    if(emitted>0) putchar('\n');
+  }
   /* Same policy as wr_reply_or_die: tokens are the product. SIGPIPE covers a
      closed pipe, but a latched stdout error (redirected stdout on a full
      disk) must not exit 0 after dropping output. */

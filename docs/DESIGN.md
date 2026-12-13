@@ -473,6 +473,8 @@ acceptance window) prevents waste on low-match workloads.
 
 ### Measured comparison charts
 
+![v0.6.0 multi-sequence batch aggregate tok/s](assets/v060_batch_toks.svg)
+
 ![v0.1.0 to v0.5.0 steady-state tok/s](assets/v050_toks.svg)
 
 ![v0.1.0 to v0.5.0 speedup](assets/v050_speedup.svg)
