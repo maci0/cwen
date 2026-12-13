@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 420" width="920" height="420" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="barBlue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="barGreen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="barAmber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#fbbf24"/>
+    </linearGradient>
+    <linearGradient id="barRed" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ef4444"/>
+      <stop offset="100%" stop-color="#f87171"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="920" height="420" rx="14" fill="url(#bg)" stroke="#30363d" stroke-width="1.2"/>
+
+  <!-- Header -->
+  <text x="28" y="36" fill="#f8fafc" font-size="18" font-weight="700">CWEN v0.13.0: Unpack-Once 4-Row B-Col gemvb (95.7 GF/s) + Fused CWENR v5 Layers (11.44x)</text>
+  <text x="28" y="56" fill="#94a3b8" font-size="12">2-vCPU Intel Xeon @ 2.30 GHz (AVX2+FMA+F16C, OMP_NUM_THREADS=2) | 0.00e+00 bit-exact vs B=1 | Zero inner-loop prefetchnta</text>
+
+  <!-- Panel A: Unpack-Once 4-Row x B-Col Throughput (GF/s) -->
+  <rect x="24" y="74" width="430" height="320" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="40" y="98" fill="#e2e8f0" font-size="14" font-weight="700">A. Unpack-Once 4-Row x B-Col INT8 gemvb (GF/s)</text>
+  <text x="40" y="114" fill="#94a3b8" font-size="11">Higher is better | Unpacks 72B/80B 4-row tile once across B cols</text>
+
+  <!-- Q4_0R4 group -->
+  <text x="40" y="142" fill="#cbd5e1" font-size="12" font-weight="600">Q4_0R4 (attn_qkv 10240x5120)</text>
+  <text x="40" y="164" fill="#94a3b8" font-size="11">B=1</text>
+  <rect x="82" y="152" width="169" height="16" rx="4" fill="#475569"/>
+  <text x="258" y="164" fill="#e2e8f0" font-size="11" font-weight="600">54.0 GF/s (1.94 ms)</text>
+
+  <text x="40" y="188" fill="#94a3b8" font-size="11">B=4</text>
+  <rect x="82" y="176" width="274" height="16" rx="4" fill="url(#barBlue)"/>
+  <text x="362" y="188" fill="#38bdf8" font-size="11" font-weight="700">87.4 GF/s (1.62x)</text>
+
+  <text x="40" y="212" fill="#94a3b8" font-size="11">B=8</text>
+  <rect x="82" y="200" width="300" height="16" rx="4" fill="url(#barGreen)"/>
+  <text x="388" y="212" fill="#34d399" font-size="11" font-weight="700">95.7 GF/s</text>
+  <text x="88" y="212" fill="#064e3b" font-size="10" font-weight="700">1.10 ms/tok | 1.77x | diff=0.00e+00</text>
+
+  <!-- Q4_1R4 group -->
+  <text x="40" y="254" fill="#cbd5e1" font-size="12" font-weight="600">Q4_1R4 (ffn_down 5120x17408)</text>
+  <text x="40" y="276" fill="#94a3b8" font-size="11">B=1</text>
+  <rect x="82" y="264" width="147" height="16" rx="4" fill="#475569"/>
+  <text x="236" y="276" fill="#e2e8f0" font-size="11" font-weight="600">47.0 GF/s (3.79 ms)</text>
+
+  <text x="40" y="300" fill="#94a3b8" font-size="11">B=4</text>
+  <rect x="82" y="288" width="270" height="16" rx="4" fill="url(#barBlue)"/>
+  <text x="358" y="300" fill="#38bdf8" font-size="11" font-weight="700">86.2 GF/s (1.83x)</text>
+
+  <text x="40" y="324" fill="#94a3b8" font-size="11">B=8</text>
+  <rect x="82" y="312" width="299" height="16" rx="4" fill="url(#barGreen)"/>
+  <text x="387" y="324" fill="#34d399" font-size="11" font-weight="700">95.5 GF/s</text>
+  <text x="88" y="324" fill="#064e3b" font-size="10" font-weight="700">1.87 ms/tok | 2.03x | diff=0.00e+00</text>
+
+  <text x="40" y="366" fill="#94a3b8" font-size="11">Shared weight tile stays in L1/registers across 8 batch columns</text>
+  <text x="40" y="382" fill="#94a3b8" font-size="11">Bit-exact match against B=1 dot_q4_0r4/1r4_4row_q8</text>
+
+  <!-- Panel B: Fused Single-Region Layer Dispatch -->
+  <rect x="466" y="74" width="430" height="320" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="482" y="98" fill="#e2e8f0" font-size="14" font-weight="700">B. Fused mlp_down (Q4_1R4, 5120x17408)</text>
+  <text x="482" y="114" fill="#94a3b8" font-size="11">Lower is better (ms/layer) | Eliminates scalar fallback on all 64 layers</text>
+
+  <!-- v0.12.0 fallback -->
+  <text x="482" y="150" fill="#f87171" font-size="12" font-weight="600">v0.12.0 fallback (gemv_row_q8 scalar)</text>
+  <rect x="482" y="158" width="350" height="24" rx="5" fill="url(#barRed)"/>
+  <text x="492" y="174" fill="#fff" font-size="12" font-weight="700">44.09 ms / layer (2,822 ms across 64 layers)</text>
+
+  <!-- v0.13.0 FP32 -->
+  <text x="482" y="212" fill="#fbbf24" font-size="12" font-weight="600">v0.13.0 fused 4-row FP32 exact (dot_q4_1r4_4row)</text>
+  <rect x="482" y="220" width="50" height="24" rx="5" fill="url(#barAmber)"/>
+  <text x="540" y="236" fill="#fbbf24" font-size="12" font-weight="700">6.31 ms / layer (6.99x faster, diff=1.07e-4)</text>
+
+  <!-- v0.13.0 INT8 -->
+  <text x="482" y="274" fill="#34d399" font-size="12" font-weight="600">v0.13.0 fused 4-row INT8 (dot_q4_1r4_4row_q8)</text>
+  <rect x="482" y="282" width="31" height="24" rx="5" fill="url(#barGreen)"/>
+  <text x="521" y="298" fill="#34d399" font-size="12" font-weight="700">3.85 ms / layer (11.44x faster, -2.58 s/tok!)</text>
+
+  <!-- Summary box -->
+  <rect x="482" y="324" width="398" height="56" rx="8" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="496" y="344" fill="#e2e8f0" font-size="11.5" font-weight="600">End-to-end CWENR v5 layer fusion complete:</text>
+  <text x="496" y="362" fill="#94a3b8" font-size="11">mlp() + layer_linear() + layer_full() now dispatch T_Q4_0R4,</text>
+  <text x="496" y="375" fill="#94a3b8" font-size="11">T_Q4_1R4, T_Q4_KR2, T_Q5_KR2, T_Q4_K inside 1 OMP team.</text>
+</svg>
