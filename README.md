@@ -137,6 +137,7 @@ Acceptance is precision-sensitive: drafter weights want **Q8_0 or better**
 <img src="docs/assets/v0120_q5kr2_bcol.svg" width="820" />
 <img src="docs/assets/v0130_r4_bcol_fused.svg" width="820" />
 <img src="docs/assets/v0140_callgrind_vnni.svg" width="820" />
+<img src="docs/assets/v0150_q8r4_frspec.svg" width="820" />
 </div>
 <br/>
 <div align="center">

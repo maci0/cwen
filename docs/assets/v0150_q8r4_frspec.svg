@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 420" width="920" height="420" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+  <defs>
+    <linearGradient id="bg15" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="gBlue15" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3b82f6"/><stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="gGreen15" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/><stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="gAmber15" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b"/><stop offset="100%" stop-color="#fbbf24"/>
+    </linearGradient>
+    <linearGradient id="gRed15" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ef4444"/><stop offset="100%" stop-color="#f87171"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="920" height="420" rx="14" fill="url(#bg15)" stroke="#30363d" stroke-width="1.2"/>
+
+  <!-- Header -->
+  <text x="28" y="36" fill="#f8fafc" font-size="18" font-weight="700">CWEN v0.15.0: CWENR v5 Q8_0R4 (88.2 GF/s) + FR-Spec Draft lm_head (7.52x)</text>
+  <text x="28" y="56" fill="#94a3b8" font-size="12">2-vCPU Xeon @ 2.30 GHz (AVX2+FMA+F16C) | Unsloth Dynamic 3.1 Q8_0 support (0% overhead) | 100% lossless FR-Spec</text>
+
+  <!-- Panel A: Q8_0R4 -->
+  <rect x="24" y="74" width="430" height="320" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="40" y="98" fill="#e2e8f0" font-size="14" font-weight="700">A. CWENR v5 Q8_0R4 (5120x5120, 0% size overhead)</text>
+  <text x="40" y="114" fill="#94a3b8" font-size="11">Higher GF/s is better | Exact int8 x int8 (sign_epi8 / 512-bit VNNI)</text>
+
+  <text x="40" y="144" fill="#94a3b8" font-size="11.5">GGUF Q8_0 FP32 (B=1)</text>
+  <rect x="40" y="151" width="90" height="18" rx="4" fill="#475569"/>
+  <text x="138" y="164" fill="#cbd5e1" font-size="11.5" font-weight="600">25.8 GF/s (2.03 ms)</text>
+
+  <text x="40" y="190" fill="#fbbf24" font-size="11.5">CWENR v5 Q8_0R4 FP32 (B=1)</text>
+  <rect x="40" y="197" width="100" height="18" rx="4" fill="url(#gAmber15)"/>
+  <text x="148" y="210" fill="#fbbf24" font-size="11.5" font-weight="600">28.8 GF/s (1.82 ms, 1.12x)</text>
+
+  <text x="40" y="236" fill="#38bdf8" font-size="11.5">CWENR v5 Q8_0R4 INT8 (B=1)</text>
+  <rect x="40" y="243" width="147" height="18" rx="4" fill="url(#gBlue15)"/>
+  <text x="195" y="256" fill="#38bdf8" font-size="11.5" font-weight="600">42.3 GF/s (1.24 ms, 1.64x)</text>
+
+  <text x="40" y="282" fill="#38bdf8" font-size="11.5">CWENR v5 Q8_0R4 INT8 B=4 Unpack-Once</text>
+  <rect x="40" y="289" width="277" height="18" rx="4" fill="url(#gBlue15)"/>
+  <text x="325" y="302" fill="#38bdf8" font-size="11.5" font-weight="700">79.7 GF/s (1.88x)</text>
+
+  <text x="40" y="328" fill="#34d399" font-size="12" font-weight="700">CWENR v5 Q8_0R4 INT8 B=8 Unpack-Once</text>
+  <rect x="40" y="335" width="306" height="22" rx="4" fill="url(#gGreen15)"/>
+  <text x="352" y="350" fill="#34d399" font-size="12" font-weight="700">88.2 GF/s</text>
+  <text x="48" y="350" fill="#064e3b" font-size="10.5" font-weight="700">0.59 ms/tok | 2.08x | diff=0.00e+00</text>
+
+  <text x="40" y="379" fill="#94a3b8" font-size="11">Covers Unsloth Dynamic 3.1 Q8_0 sensitive layers (exact FP32 under DYN_INT8)</text>
+
+  <!-- Panel B: FR-Spec CWEN_SPEC_TOPV -->
+  <rect x="466" y="74" width="430" height="320" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="482" y="98" fill="#e2e8f0" font-size="14" font-weight="700">B. FR-Spec Draft lm_head (Q6_KRS, 248320x5120)</text>
+  <text x="482" y="114" fill="#94a3b8" font-size="11">Lower ms is better | CWEN_SPEC_TOPV=N (target still verifies full 248K V)</text>
+
+  <text x="482" y="144" fill="#cbd5e1" font-size="12" font-weight="600">MTP Draft (B=1 lm_head)</text>
+  <text x="482" y="164" fill="#f87171" font-size="11">Full 248K</text>
+  <rect x="548" y="152" width="240" height="16" rx="4" fill="url(#gRed15)"/>
+  <text x="795" y="164" fill="#f87171" font-size="11" font-weight="700">64.30 ms</text>
+
+  <text x="482" y="188" fill="#fbbf24" font-size="11">Top 64K</text>
+  <rect x="548" y="176" width="76" height="16" rx="4" fill="url(#gAmber15)"/>
+  <text x="632" y="188" fill="#fbbf24" font-size="11" font-weight="700">20.46 ms (3.14x faster)</text>
+
+  <text x="482" y="212" fill="#34d399" font-size="11">Top 32K</text>
+  <rect x="548" y="200" width="34" height="16" rx="4" fill="url(#gGreen15)"/>
+  <text x="590" y="212" fill="#34d399" font-size="11" font-weight="700">9.14 ms (7.03x faster, diff=0.00e+00)</text>
+
+  <text x="482" y="254" fill="#cbd5e1" font-size="12" font-weight="600">DFlash2 Draft (B=8 lm_head)</text>
+  <text x="482" y="274" fill="#f87171" font-size="11">Full 248K</text>
+  <rect x="548" y="262" width="240" height="18" rx="4" fill="url(#gRed15)"/>
+  <text x="795" y="275" fill="#f87171" font-size="11" font-weight="700">261.11 ms</text>
+
+  <text x="482" y="302" fill="#34d399" font-size="11">Top 32K</text>
+  <rect x="548" y="290" width="32" height="18" rx="4" fill="url(#gGreen15)"/>
+  <text x="588" y="303" fill="#34d399" font-size="11.5" font-weight="700">34.73 ms (7.52x faster, -226 ms/round!)</text>
+
+  <rect x="482" y="328" width="398" height="52" rx="8" fill="#0f172a" stroke="#1e293b"/>
+  <text x="496" y="348" fill="#e2e8f0" font-size="11.5" font-weight="600">100% Lossless Speculative Verification:</text>
+  <text x="496" y="366" fill="#94a3b8" font-size="11">Draft logits [topv..V-1] masked to -INF; target still verifies full V.</text>
+</svg>

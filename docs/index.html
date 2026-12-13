@@ -121,7 +121,7 @@
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="./visual-walkthrough/">Open Fullscreen 3D Walkthrough (Three.js)</a>
-        <a class="btn btn-secondary" href="https://github.com/maci0/cwen/releases">Releases (v0.14.0)</a>
+        <a class="btn btn-secondary" href="https://github.com/maci0/cwen/releases">Releases (v0.15.0)</a>
         <a class="btn btn-secondary" href="https://github.com/maci0/cwen/blob/main/docs/DESIGN.md">Architecture Docs</a>
       </div>
     </section>
@@ -129,7 +129,7 @@
     <section class="stats">
       <div class="stat">
         <div class="stat-num">95.7 GF/s</div>
-        <div class="stat-lbl">CWENR v5 unpack-once <code>B=8</code> on 2 AVX2 cores (<code>Q4_0R4</code> 95.7, <code>Q4_1R4</code> 95.5, <code>Q6_KRS</code> 71.7 GF/s)</div>
+        <div class="stat-lbl">CWENR v5 unpack-once <code>B=8</code> on 2 AVX2 cores (<code>Q4_0R4</code> 95.7, <code>Q4_1R4</code> 95.5, <code>Q8_0R4</code> 88.2 GF/s)</div>
       </div>
       <div class="stat">
         <div class="stat-num green">-87.4% Ir</div>
@@ -140,8 +140,8 @@
         <div class="stat-lbl">Full 27B Peak RSS: 1,969 MiB -> 117.2 MiB via <code>CWEN_STREAM=1</code> + <code>CWEN_SREC_DAMP=1</code></div>
       </div>
       <div class="stat">
-        <div class="stat-num amber">1M YaRN</div>
-        <div class="stat-lbl">Native 256K &amp; 1M YaRN RoPE context (<code>0.19 us</code> O(1) RoPE; 354x faster w/ DeltaS 4K)</div>
+        <div class="stat-num amber">7.52x FR-Spec</div>
+        <div class="stat-lbl">Lossless <code>CWEN_SPEC_TOPV=32768</code> draft <code>lm_head</code> (261 -> 34.7 ms) + 1M YaRN RoPE context</div>
       </div>
     </section>
 
@@ -156,11 +156,15 @@
     </section>
 
     <section id="benchmarks">
-      <h2>Measured Benchmarks (v0.1.0 to v0.14.0)</h2>
+      <h2>Measured Benchmarks (v0.1.0 to v0.15.0)</h2>
       <p class="section-sub">
         All benchmarks measured at full 27B geometry (64 layers, 48 GDN + 16 Full Attn, AVX2+FMA+F16C) with bit-exact token verification.
       </p>
       <div class="chart-grid">
+        <div class="chart-card wide">
+          <h3>CWENR v5 Q8_0R4 (88.2 GF/s) &amp; FR-Spec Draft lm_head (7.52x)</h3>
+          <img src="assets/v0150_q8r4_frspec.svg" alt="CWENR v5 Q8_0R4 and FR-Spec benchmark" />
+        </div>
         <div class="chart-card wide">
           <h3>Callgrind -87.4% Ir (7.93x) &amp; Native 512-bit AVX-512 VNNI</h3>
           <img src="assets/v0140_callgrind_vnni.svg" alt="v0.14.0 Callgrind -87.4% Ir and AVX-512 VNNI benchmark" />
