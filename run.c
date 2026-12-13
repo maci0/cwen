@@ -2886,13 +2886,8 @@ dot_q4_0rsi_2mat_q8(const uint8_t *restrict qsab, const uint16_t *restrict scab,
   __m256 b0=_mm256_setzero_ps(), b1=_mm256_setzero_ps();
   float biasa=0.0f, biasb=0.0f;
   const __m256i m0f=_mm256_set1_epi8(0x0f), ones16=_mm256_set1_epi16(1);
-  int pf=CWEN_PREFETCH>0?CWEN_PREFETCH:4;
   int i=0;
   for(;i+1<nb;i+=2){
-    if(i+pf<nb){
-      __builtin_prefetch(qsab+(size_t)(i+pf)*32,0,0);
-      __builtin_prefetch(scab+2*(i+pf),0,0);
-    }
     const uint8_t *q0=qsab+(size_t)i*32;
     {
       __m256i qv=_mm256_loadu_si256((const __m256i*)qx[i].qs);
@@ -2952,10 +2947,8 @@ dot_q4_0rsi_q8(const uint8_t *restrict qsab, const uint16_t *restrict scab,
   __m256 a0=_mm256_setzero_ps(), a1=_mm256_setzero_ps();
   float bias=0.0f;
   const __m256i m0f=_mm256_set1_epi8(0x0f), ones16=_mm256_set1_epi16(1);
-  int pf=CWEN_PREFETCH>0?CWEN_PREFETCH:4;
   int i=0;
   for(;i+1<nb;i+=2){
-    if(i+pf<nb) __builtin_prefetch(qsab+(size_t)(i+pf)*32,0,0);
     {
       float dw=f16_fast(scab[2*i+side]);
       __m256i u=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qsab+(size_t)i*32+(size_t)side*16)),m0f);
@@ -2996,13 +2989,8 @@ dot_q4_0rsi_2row_q8(const uint8_t *restrict qsab0, const uint16_t *restrict scab
   __m256 b0=_mm256_setzero_ps(), b1=_mm256_setzero_ps();
   float bias0=0.0f, bias1=0.0f;
   const __m256i m0f=_mm256_set1_epi8(0x0f), ones16=_mm256_set1_epi16(1);
-  int pf=CWEN_PREFETCH>0?CWEN_PREFETCH:4;
   int i=0;
   for(;i+1<nb;i+=2){
-    if(i+pf<nb){
-      __builtin_prefetch(qsab0+(size_t)(i+pf)*32,0,0);
-      __builtin_prefetch(qsab1+(size_t)(i+pf)*32,0,0);
-    }
     {
       __m256i qv=_mm256_loadu_si256((const __m256i*)qx[i].qs);
       float dx=qx[i].d, ds8=qx[i].dsum8;
@@ -7585,6 +7573,9 @@ static void *mmap_resident_ex(int fd, size_t len, const char *tag, int warm) {
   } else {
     if(g_streaming){
       madvise(p,len,MADV_SEQUENTIAL);
+#ifdef MADV_HUGEPAGE
+      madvise(p,len,MADV_HUGEPAGE);
+#endif
       fprintf(stderr,"%s: mmap %zu MiB (streaming)\n",tag,len>>20);
     } else {
 #ifdef MADV_HUGEPAGE
@@ -7651,11 +7642,32 @@ static void madvise_tensor(const Tensor *t, int advice) {
     madvise_range(t->data, row_bytes(t->type,t->ne0)*(size_t)t->ne1, advice);
   }
 }
+static int g_layer_evict_active; /* 1 while CWENR v5 per-layer coalesced eviction handles Rmap */
 static inline void stream_evict(const Tensor *t) {
-  if(g_streaming) madvise_tensor(t, MADV_DONTNEED);
+  if(!g_streaming) return;
+  if(g_layer_evict_active && t && ptr_in_map(t->data,Rmap,Rmap_len)) return;
+  madvise_tensor(t, MADV_DONTNEED);
 }
 static inline void stream_prefetch(const Tensor *t) {
   if(g_streaming) madvise_tensor(t, MADV_WILLNEED);
+}
+static inline void stream_layer_begin(int l) {
+  if(!g_streaming || Rfd<0 || !Rmap) return;
+  if(l+1<L && LayerR_hi[l+1]>LayerR_lo[l+1])
+    (void)posix_fadvise(Rfd, (off_t)LayerR_lo[l+1], (off_t)(LayerR_hi[l+1]-LayerR_lo[l+1]), POSIX_FADV_WILLNEED);
+  if(LayerR_hi[l]>LayerR_lo[l])
+    g_layer_evict_active=1;
+}
+static inline void stream_layer_end(int l) {
+  g_layer_evict_active=0;
+  if(!g_streaming) return;
+  if(Rfd>=0 && Rmap && LayerR_hi[l]>LayerR_lo[l]){
+    size_t len=LayerR_hi[l]-LayerR_lo[l];
+    madvise_range((const char*)Rmap+LayerR_lo[l], len, MADV_DONTNEED);
+    (void)posix_fadvise(Rfd, (off_t)LayerR_lo[l], (off_t)len, POSIX_FADV_DONTNEED);
+  } else if(l+1<L){
+    stream_prefetch(W[l+1].is_linear ? &W[l+1].qkv : &W[l+1].wq);
+  }
 }
 /* Page-in tensors still backed by Gmap (norms, Q5/Q6, F32, etc.). */
 static void warm_live_gguf_tensors(void) {
@@ -10018,15 +10030,11 @@ static void forward_ex(int token, int need_logits) {
 #if CWEN_IDEA_MADVISE
     if(l+1<L) madvise_layer(l+1);
 #endif
-    if(g_streaming && Rfd>=0 && l+1<L && LayerR_hi[l+1]>LayerR_lo[l+1])
-      (void)posix_fadvise(Rfd, (off_t)LayerR_lo[l+1], (off_t)(LayerR_hi[l+1]-LayerR_lo[l+1]), POSIX_FADV_WILLNEED);
+    stream_layer_begin(l);
     if (W[l].is_linear) layer_linear(l);
     else layer_full(l);
     if(g_pipe_pf && l+1<L) prefetch_next_layer_nta(l+1);
-    if(g_streaming && Rfd>=0 && LayerR_hi[l]>LayerR_lo[l])
-      (void)posix_fadvise(Rfd, (off_t)LayerR_lo[l], (off_t)(LayerR_hi[l]-LayerR_lo[l]), POSIX_FADV_DONTNEED);
-    else if(g_streaming && l+1<L)
-      stream_prefetch(W[l+1].is_linear ? &W[l+1].qkv : &W[l+1].wq);
+    stream_layer_end(l);
     /* DFlash2 tap capture: residual stream after the tap layers */
     if(dflash_on){
       for(int i=0;i<DL_TAPN;i++)
@@ -13093,11 +13101,13 @@ static void forward_batch(const int *toks, int *positions, int B) {
     }
     embed_token_to(toks[s],BXres+(size_t)s*H);
   }
+  if(g_streaming && Rfd>=0 && LayerR_hi[0]>LayerR_lo[0])
+    (void)posix_fadvise(Rfd, (off_t)LayerR_lo[0], (off_t)(LayerR_hi[0]-LayerR_lo[0]), POSIX_FADV_WILLNEED);
   for(int l=0;l<L;l++){
+    stream_layer_begin(l);
     if(W[l].is_linear) layer_linear_batch(l,B);
     else layer_full_batch(l,B,positions);
-    if(g_streaming && l+1<L)
-      stream_prefetch(W[l+1].is_linear ? &W[l+1].qkv : &W[l+1].wq);
+    stream_layer_end(l);
   }
   for(int s=0;s<B;s++){
     rmsnorm(Bxbn+(size_t)s*H,BXres+(size_t)s*H,(const float*)output_norm.data,H);
