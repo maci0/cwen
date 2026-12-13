@@ -1,0 +1,65 @@
+{
+  "metadata": {
+    "version": "v0.17.0",
+    "model": "model/Qwen3.8-27B-Q4_0.gguf (15.0 GiB pinned SHA256 ede16c7b) + CWENR v5 (15.17 GiB, 410 tensors)",
+    "hardware": "2-vCPU Intel Xeon @ 2.30 GHz (AVX2+FMA+F16C), 7.8 GiB RAM, Ubuntu 24.04",
+    "decode_chain": "17 15 17 15 (bit-exact across FP32, INT8+DAMP, STREAM=0/1, BATCH=8)"
+  },
+  "real_27b_decode_4tok": {
+    "v0160_int8_damp": {
+      "wall_s": 50.840,
+      "tok_s": 0.079,
+      "sys_s": 38.228,
+      "minflt": 959213,
+      "majflt": 8447,
+      "peak_rss_mib": 163.4
+    },
+    "v0170_int8_damp": {
+      "wall_s": 48.477,
+      "tok_s": 0.083,
+      "usr_s": 16.274,
+      "sys_s": 31.368,
+      "minflt": 958670,
+      "majflt": 7291,
+      "peak_rss_mib": 175.6
+    },
+    "v0160_fp32": {
+      "wall_s": 53.253,
+      "tok_s": 0.075,
+      "sys_s": 37.882,
+      "majflt": 8230,
+      "peak_rss_mib": 263.9
+    },
+    "v0170_fp32": {
+      "wall_s": 49.995,
+      "tok_s": 0.080,
+      "usr_s": 21.222,
+      "sys_s": 29.272,
+      "majflt": 7222,
+      "peak_rss_mib": 276.2
+    },
+    "v0170_stream0_1tok": {
+      "wall_s": 41.15,
+      "sys_s": 20.27,
+      "peak_rss_mib": 6998.7
+    },
+    "v0170_stream1_1tok": {
+      "wall_s": 13.39,
+      "sys_s": 9.84,
+      "peak_rss_mib": 162.0
+    },
+    "v0170_batch8_16tok": {
+      "wall_s": 43.544,
+      "agg_tok_s": 0.367,
+      "usr_s": 41.39,
+      "sys_s": 14.76,
+      "peak_rss_mib": 519.0
+    }
+  },
+  "real_27b_gemv_ms": [
+    {"tensor": "blk.0.attn_gate (Q4_0R4)", "gguf_fp32_ms": 3.040, "v5_fp32_ms": 2.738, "v5_int8_ms": 1.634},
+    {"tensor": "blk.0.ffn_down (Q4_1R4)",  "gguf_fp32_ms": 9.160, "v5_fp32_ms": 11.559, "v5_int8_ms": 4.944},
+    {"tensor": "blk.0.ssm_out (Q5_KR2)",   "gguf_fp32_ms": 4.891, "v5_fp32_ms": 3.774, "v5_int8_ms": 1.882},
+    {"tensor": "output.weight (Q6_KRS)",   "gguf_fp32_ms": 198.326, "v5_fp32_ms": 120.936, "v5_int8_ms": 84.142}
+  ]
+}
