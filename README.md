@@ -62,9 +62,10 @@ make                # AVX2 build; add AVX512=1 on Zen 4/5
 
 ### CWENR v5 weight sidecar
 
-The GGUF stores per-block scales inline in arbitrary tensor order; the **CWENR v5 sidecar** repacks `Q4_0`, `Q4_1`, and `Q6_K` offline in **forward-pass execution order** with **4 KiB page alignment** (`MADV_SEQUENTIAL` streaming):
+The GGUF stores per-block scales inline in arbitrary tensor order; the **CWENR v5 sidecar** repacks `Q4_0`, `Q4_1`, `Q4_K` (Unsloth Dynamic 3.0/3.1 `UD-Q4_K_XL` / `Q4_K_M`), and `Q6_K` offline in **forward-pass execution order** with **4 KiB page alignment** (`MADV_SEQUENTIAL` streaming):
 - **Interleaved dual-mat pairs (`Q4_0RSI`)**: `ffn_gate+ffn_up` and `attn_k+attn_v` interleaved so one sweep produces two outputs.
 - **Single-stream inline 4-row tiles (`Q4_0R4` 72 B, `Q4_1R4` 80 B)**: 0% size overhead vs GGUF, turning 4 concurrent row streams into 1 sequential hardware-prefetched stream (**1.38x** faster on `Q4_0` INT8 / **1.58x** vs v4; **1.35x** faster on 64-layer `ffn_down` `Q4_1` INT8).
+- **Single-stream inline 2-row `Q4_KR2` (296 B)**: pre-unpacks 6-bit `Q4_K` scales/mins offline (**1.40x** faster on `Q8_K` INT8 at **14.0 GB/s** on 2 vCPUs, **1.36x** on exact FP32, `0.00e+00` bit-exact).
 - **Pre-unpacked `Q6_KRS` (`output.weight`)**: unpacks 6-bit `ql`+`qh` offline into linear `uint8` (`0..63`) + 20 B scales (**1.57x** faster on exact FP32, **1.49x** faster on `INT8` with `0.00e+00` bit-exact error).
 
 ```bash
@@ -73,7 +74,7 @@ make repack        # -> model/<name>.cwenr (CWENR v5, auto-mmap)
 
 Same tokens, same API - detection is automatic, `CWEN_REPACK=FILE` overrides,
 and a missing sidecar falls back to plain GGUF. Combine with `CWEN_DYNAMIC_INT8=1`
-(Unsloth Dynamic-inspired sensitivity-aware INT8: fast `Q8_0` on `Q4_0`/`Q4_1`
+(Unsloth Dynamic-inspired sensitivity-aware INT8: fast `Q8_0`/`Q8_K` on `Q4_0`/`Q4_1`/`Q4_K`
 while keeping `Q5_K` `ssm_out` and `Q6_K` `output.weight` exact FP32).
 
 ### Speculative decoding
@@ -132,6 +133,10 @@ Acceptance is precision-sensitive: drafter weights want **Q8_0 or better**
 | 1,048,576 (1M YaRN 4x) | `CWEN_KV_Q8=1` (sink4) | 16,341 ms | 34.0 GiB | 1.20x faster, -93.8% KV RAM |
 | 1,048,576 (1M YaRN 4x) | `CWEN_KV_BUDGET=4096` (DeltaS) | **55.3 ms** | **0.13 GiB** | **354x faster**, **117.2 MiB** total 27B RSS w/ `STREAM+DAMP` |
 
+<div align="center">
+<img src="docs/assets/v0110_q4k_unsloth.svg" width="820" />
+</div>
+<br/>
 <div align="center">
 <img src="docs/assets/v0100_cwenr_v5.svg" width="820" />
 </div>

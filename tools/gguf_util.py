@@ -40,6 +40,7 @@ SIZEOF = {
     T_Q4_0: 18,  # per block of 32
     T_Q4_1: 20,
     T_Q8_0: 34,  # f16 + int8[32]
+    T_Q4_K: 2 + 2 + 12 + QK_K // 2,  # 144
     T_Q5_K: 2 + 2 + 12 + QK_K // 8 + QK_K // 2,  # 176
     T_Q6_K: QK_K // 2 + QK_K // 4 + QK_K // 16 + 2,  # 210
 }
@@ -57,6 +58,9 @@ def _row_nbytes(typ: int, ne0: int) -> int:
     if typ == T_Q8_0:
         assert ne0 % QK4 == 0
         return (ne0 // QK4) * 34
+    if typ == T_Q4_K:
+        assert ne0 % QK_K == 0
+        return (ne0 // QK_K) * SIZEOF[T_Q4_K]
     if typ == T_Q5_K:
         assert ne0 % QK_K == 0
         return (ne0 // QK_K) * SIZEOF[T_Q5_K]

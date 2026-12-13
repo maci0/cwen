@@ -121,7 +121,7 @@
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="./visual-walkthrough/">Open Fullscreen 3D Walkthrough (Three.js)</a>
-        <a class="btn btn-secondary" href="https://github.com/maci0/cwen/releases">Releases (v0.10.0)</a>
+        <a class="btn btn-secondary" href="https://github.com/maci0/cwen/releases">Releases (v0.11.0)</a>
         <a class="btn btn-secondary" href="https://github.com/maci0/cwen/blob/main/docs/DESIGN.md">Architecture Docs</a>
       </div>
     </section>
@@ -136,8 +136,8 @@
         <div class="stat-lbl">Full 27B Peak RSS: 1,969 MiB -> 117.2 MiB via <code>CWEN_STREAM=1</code> + <code>CWEN_SREC_DAMP=1</code></div>
       </div>
       <div class="stat">
-        <div class="stat-num green">1.57x v5</div>
-        <div class="stat-lbl">CWENR v5 sidecar: <code>Q6_KRS</code> 1.57x FP32 / 1.49x INT8, <code>Q4_0R4</code> 1.38x, <code>Q4_1R4</code> 1.35x</div>
+        <div class="stat-num green">14.0 GB/s</div>
+        <div class="stat-lbl">CWENR v5 <code>Q4_KR2</code> (1.40x vs native <code>Q4_K</code>, Unsloth <code>UD-Q4_K_XL</code> ready) &amp; <code>Q6_KRS</code> (1.57x)</div>
       </div>
       <div class="stat">
         <div class="stat-num amber">1M YaRN</div>
@@ -156,11 +156,15 @@
     </section>
 
     <section id="benchmarks">
-      <h2>Measured Benchmarks (v0.1.0 to v0.10.0)</h2>
+      <h2>Measured Benchmarks (v0.1.0 to v0.11.0)</h2>
       <p class="section-sub">
         All benchmarks measured at full 27B geometry (64 layers, 48 GDN + 16 Full Attn, AVX2+FMA+F16C) with bit-exact token verification.
       </p>
       <div class="chart-grid">
+        <div class="chart-card wide">
+          <h3>Native GGML Q4_K vs CWENR v5 Q4_KR2 (Unsloth UD-Q4_K_XL Shapes)</h3>
+          <img src="assets/v0110_q4k_unsloth.svg" alt="Native Q4_K vs CWENR v5 Q4_KR2 benchmark" />
+        </div>
         <div class="chart-card wide">
           <h3>CWENR v5 vs CWENR v4 vs GGUF: GEMV Latency (Q4_0R4, Q4_1R4, Q6_KRS)</h3>
           <img src="assets/v0100_cwenr_v5.svg" alt="CWENR v5 vs v4 vs GGUF GEMV latency" />
