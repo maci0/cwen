@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" width="960" height="470" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#11182c"/>
+    </linearGradient>
+    <linearGradient id="ggufBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#64748b"/>
+    </linearGradient>
+    <linearGradient id="v4Bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#d97706"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <linearGradient id="v5Bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="960" height="470" rx="14" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="468" rx="13" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Title -->
+  <text x="32" y="38" fill="#f8fafc" font-size="19" font-weight="700">CWENR v5 vs CWENR v4 vs GGUF: GEMV Latency at Qwen3.8-27B Shapes</text>
+  <text x="32" y="59" fill="#94a3b8" font-size="12.5">Single-stream inline Q4_0R4 (72B) / Q4_1R4 (80B) + pre-unpacked Q6_KRS (2T Xeon AVX2+FMA+F16C, lower is faster)</text>
+
+  <!-- Legend -->
+  <g transform="translate(570, 26)" font-size="12" fill="#cbd5e1">
+    <rect x="0" y="0" width="14" height="12" rx="3" fill="url(#ggufBar)"/>
+    <text x="20" y="10">GGUF (native)</text>
+    <rect x="122" y="0" width="14" height="12" rx="3" fill="url(#v4Bar)"/>
+    <text x="142" y="10">CWENR v4</text>
+    <rect x="225" y="0" width="14" height="12" rx="3" fill="url(#v5Bar)"/>
+    <text x="245" y="10" fill="#34d399" font-weight="600">CWENR v5 (new)</text>
+  </g>
+
+  <!-- Gridlines (scale: 0..14 ms -> x=240..840, 42.857 px/ms) -->
+  <g stroke="#1e293b" stroke-width="1" stroke-dasharray="3,4">
+    <line x1="240" y1="82" x2="240" y2="412"/>
+    <line x1="326" y1="82" x2="326" y2="412"/>
+    <line x1="411" y1="82" x2="411" y2="412"/>
+    <line x1="497" y1="82" x2="497" y2="412"/>
+    <line x1="583" y1="82" x2="583" y2="412"/>
+    <line x1="669" y1="82" x2="669" y2="412"/>
+    <line x1="754" y1="82" x2="754" y2="412"/>
+    <line x1="840" y1="82" x2="840" y2="412"/>
+  </g>
+  <g fill="#64748b" font-size="11" text-anchor="middle">
+    <text x="240" y="428">0 ms</text>
+    <text x="326" y="428">2 ms</text>
+    <text x="411" y="428">4 ms</text>
+    <text x="497" y="428">6 ms</text>
+    <text x="583" y="428">8 ms</text>
+    <text x="669" y="428">10 ms</text>
+    <text x="754" y="428">12 ms</text>
+    <text x="840" y="428">14 ms</text>
+  </g>
+
+  <!-- Row 1: Q4_0 FP32 (4.92, 4.68, 4.21) -->
+  <g transform="translate(0, 88)">
+    <text x="228" y="16" fill="#e2e8f0" font-size="12.5" font-weight="600" text-anchor="end">Q4_0 (10240x5120)</text>
+    <text x="228" y="32" fill="#94a3b8" font-size="11" text-anchor="end">Exact FP32 · attn_qkv</text>
+    <rect x="240" y="0" width="211" height="12" rx="3" fill="url(#ggufBar)"/>
+    <text x="458" y="10" fill="#94a3b8" font-size="11">4.92 ms</text>
+    <rect x="240" y="15" width="201" height="12" rx="3" fill="url(#v4Bar)"/>
+    <text x="448" y="25" fill="#fbbf24" font-size="11">4.68 ms</text>
+    <rect x="240" y="30" width="180" height="12" rx="3" fill="url(#v5Bar)"/>
+    <text x="427" y="40" fill="#34d399" font-size="11.5" font-weight="700">4.21 ms  (1.17x vs GGUF, 1.11x vs v4)</text>
+  </g>
+
+  <!-- Row 2: Q4_0 INT8 (3.42, 3.92, 2.48) -->
+  <g transform="translate(0, 144)">
+    <text x="228" y="16" fill="#e2e8f0" font-size="12.5" font-weight="600" text-anchor="end">Q4_0 (10240x5120)</text>
+    <text x="228" y="32" fill="#94a3b8" font-size="11" text-anchor="end">FAST_INT8 · attn_qkv</text>
+    <rect x="240" y="0" width="147" height="12" rx="3" fill="url(#ggufBar)"/>
+    <text x="394" y="10" fill="#94a3b8" font-size="11">3.42 ms</text>
+    <rect x="240" y="15" width="168" height="12" rx="3" fill="url(#v4Bar)"/>
+    <text x="415" y="25" fill="#fbbf24" font-size="11">3.92 ms</text>
+    <rect x="240" y="30" width="106" height="12" rx="3" fill="url(#v5Bar)"/>
+    <text x="353" y="40" fill="#34d399" font-size="11.5" font-weight="700">2.48 ms  (1.38x vs GGUF, 1.58x vs v4)</text>
+  </g>
+
+  <!-- Row 3: Q4_1 FP32 (9.04, 7.46) -->
+  <g transform="translate(0, 200)">
+    <text x="228" y="14" fill="#e2e8f0" font-size="12.5" font-weight="600" text-anchor="end">Q4_1 (5120x17408)</text>
+    <text x="228" y="30" fill="#94a3b8" font-size="11" text-anchor="end">Exact FP32 · ffn_down 64L</text>
+    <rect x="240" y="2" width="387" height="14" rx="3" fill="url(#ggufBar)"/>
+    <text x="634" y="13" fill="#94a3b8" font-size="11">9.04 ms (v4: not repacked)</text>
+    <rect x="240" y="20" width="320" height="14" rx="3" fill="url(#v5Bar)"/>
+    <text x="567" y="31" fill="#34d399" font-size="11.5" font-weight="700">7.46 ms  (1.21x vs GGUF)</text>
+  </g>
+
+  <!-- Row 4: Q4_1 INT8 (6.26, 4.65) -->
+  <g transform="translate(0, 252)">
+    <text x="228" y="14" fill="#e2e8f0" font-size="12.5" font-weight="600" text-anchor="end">Q4_1 (5120x17408)</text>
+    <text x="228" y="30" fill="#94a3b8" font-size="11" text-anchor="end">FAST_INT8 · ffn_down 64L</text>
+    <rect x="240" y="2" width="268" height="14" rx="3" fill="url(#ggufBar)"/>
+    <text x="515" y="13" fill="#94a3b8" font-size="11">6.26 ms</text>
+    <rect x="240" y="20" width="199" height="14" rx="3" fill="url(#v5Bar)"/>
+    <text x="446" y="31" fill="#34d399" font-size="11.5" font-weight="700">4.65 ms  (1.35x vs GGUF)</text>
+  </g>
+
+  <!-- Row 5: Q6_K FP32 (13.27, 8.43) -->
+  <g transform="translate(0, 304)">
+    <text x="228" y="14" fill="#e2e8f0" font-size="12.5" font-weight="600" text-anchor="end">Q6_K (16384x5120)</text>
+    <text x="228" y="30" fill="#94a3b8" font-size="11" text-anchor="end">Exact FP32 · output.weight</text>
+    <rect x="240" y="2" width="569" height="14" rx="3" fill="url(#ggufBar)"/>
+    <text x="816" y="13" fill="#94a3b8" font-size="11">13.27 ms</text>
+    <rect x="240" y="20" width="361" height="14" rx="3" fill="url(#v5Bar)"/>
+    <text x="608" y="31" fill="#34d399" font-size="11.5" font-weight="700">8.43 ms  (1.57x vs GGUF)</text>
+  </g>
+
+  <!-- Row 6: Q6_K INT8 (7.60, 5.08) -->
+  <g transform="translate(0, 356)">
+    <text x="228" y="14" fill="#e2e8f0" font-size="12.5" font-weight="600" text-anchor="end">Q6_K (16384x5120)</text>
+    <text x="228" y="30" fill="#94a3b8" font-size="11" text-anchor="end">FAST_INT8 · output.weight</text>
+    <rect x="240" y="2" width="326" height="14" rx="3" fill="url(#ggufBar)"/>
+    <text x="573" y="13" fill="#94a3b8" font-size="11">7.60 ms</text>
+    <rect x="240" y="20" width="218" height="14" rx="3" fill="url(#v5Bar)"/>
+    <text x="465" y="31" fill="#34d399" font-size="11.5" font-weight="700">5.08 ms  (1.49x vs GGUF · 0.00e+00 bit-exact)</text>
+  </g>
+
+  <!-- Footer -->
+  <text x="32" y="454" fill="#64748b" font-size="11">cwen v0.10.0 · CWENR v5 adds execution-order 4 KiB alignment, inline 4-row tiles (0% size overhead), pre-unpacked Q6_KRS, and CWEN_DYNAMIC_INT8=1.</text>
+</svg>

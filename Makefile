@@ -259,9 +259,9 @@ bench-toks: run | pycheck
 idea-bench: | pycheck
 	$(PY) tools/idea_bench.py --trials 3 --omp 16
 
-# Offline Q4_0 → CWENR v4 (solo split + interleaved gate/up, k/v pairs)
+# Offline GGUF -> CWENR v5 (execution-order, 4KiB-aligned, Q4_0R4, Q4_1R4, Q6_KRS, Q4_0RSI)
 repack: | pycheck
-	$(PY) tools/repack_q4.py $(MODEL) --sidecar-version 4
+	$(PY) tools/repack_q4.py $(MODEL) --sidecar-version 5
 
 # Partial e2e (4 layers residual)
 e2e: run | pycheck

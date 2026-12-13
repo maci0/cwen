@@ -156,3 +156,33 @@ Auditing `maci0/cachelm` exposed five direct cache-hierarchy optimizations for `
   - **262,144 (256K Native):** FP16 `5,297 ms` (`16.0 GiB`), `Q8_0` **`4,209 ms`** (`8.5 GiB`, 1.26x faster, -93.8% vs v0.1.0), DeltaS `4K` **`55.3 ms`** (`0.13 GiB`, **96x faster**).
   - **1,048,576 (1M YaRN 4x):** FP16 `19,556 ms` (`64.0 GiB`), `Q8_0` **`16,341 ms`** (`34.0 GiB`, 1.20x faster, -93.8% vs v0.1.0), DeltaS `4K` **`55.3 ms`** (`0.13 GiB`, **354x faster**).
   - **End-to-End 27B `./run`:** `0.382 tok/s` (256K Native FP32), `0.582 tok/s` (1M YaRN + `FAST_INT8` + `DAMP` + `PQ4`), `0.499 tok/s` (1M YaRN + `STREAM` + `DAMP` + `DeltaS 4K` at **117.2 MiB Peak RSS**).
+
+---
+
+## v0.10.0 Research Synthesis: CWENR v5 Format & Unsloth Dynamic 2.0 / 3.0 / 3.1 (2026-12-13)
+
+### 1. CWENR v5 Sidecar Format Redesign
+- **Problem in CWENR v4:** v4 only repacked `Q4_0` tensors (leaving all 64 `Q4_1` `ffn_down` layers and `Q6_K` `output.weight` on raw GGUF), sorted tensors alphabetically (causing random disk seeks during `CWEN_STREAM=1`), aligned only to 64 B (preventing clean per-tensor `MADV_DONTNEED`), and split `qs`/`sc` megabytes apart.
+- **CWENR v5 Architecture (`tools/repack_q4.py --sidecar-version 5`):**
+  1. **Forward-Pass Execution-Order Layout + 4 KiB Page Alignment:** Tensors are sorted in exact inference order (`token_embd -> blk.0..63 [qkv, gate_z, alpha, beta, ssm_out, q, k, v, o, gate, up, down] -> output.weight`) with 4 KiB alignment and `MADV_SEQUENTIAL` so OS readahead streams linearly from SSD/NVMe with zero cross-tensor page sharing on `MADV_DONTNEED`.
+  2. **Single-Stream Inline 4-Row Tiles (`Q4_0R4` 72 B, `Q4_1R4` 80 B):** Packs 4 output rows into one contiguous struct (`{f16 d[4], u8 qs[64]}` / `{f16 dm[8], u8 qs[64]}`), **0% size overhead** vs GGUF, turning 4 concurrent row streams into 1 sequential stream and sharing 1 activation load across 4 rows.
+  3. **Pre-Unpacked `Q6_KRS` (`output.weight`):** Unpacks 6-bit `ql`+`qh` offline into linear `uint8` (`0..63`) + 20 B `{i8 scales[16], f16 d, pad}`, eliminating all runtime bit-unpacking.
+- **Critical Microarchitectural Finding (Why Split-Scales & Inner-Loop `prefetchnta` Regressed):**
+  - Splitting `sc` megabytes away from `qs` caused a second TLB/cache-line miss stream per 4-row tile (`4.34 ms` vs `3.10 ms`). Switching to inline 72 B / 80 B structs eliminated the second stream.
+  - Issuing `__builtin_prefetch(..., 0, 0)` (`prefetchnta`) inside the inner `b` loop of a single sequential stream **regressed performance by 2.38x** (`5.30 ms -> 2.23 ms` on `Q4_0R4` INT8) because `prefetchnta` bypasses L2 on Haswell/Broadwell and skips 1 in 9 cache lines on a 72 B stride, fighting Intel's hardware L1/L2 stream prefetcher. Removing inner-loop `prefetchnta` let the hardware prefetcher run at full DRAM bandwidth.
+- **Measured CWENR v5 Results (2T Xeon AVX2+FMA+F16C, `docs/assets/v0100_cwenr_v5.svg`):**
+  - `Q4_0 (10240x5120, attn_qkv)` FP32: `4.92 ms` (GGUF) -> `4.68 ms` (v4) -> **`4.21 ms`** (v5, **1.17x** vs GGUF, **1.11x** vs v4)
+  - `Q4_0 (10240x5120, attn_qkv)` INT8: `3.42 ms` (GGUF) -> `3.92 ms` (v4) -> **`2.48 ms`** (v5, **1.38x** vs GGUF, **1.58x** vs v4)
+  - `Q4_1 (5120x17408, ffn_down 64L)` FP32: `9.04 ms` (GGUF) -> **`7.46 ms`** (v5, **1.21x** vs GGUF)
+  - `Q4_1 (5120x17408, ffn_down 64L)` INT8: `6.26 ms` (GGUF) -> **`4.65 ms`** (v5, **1.35x** vs GGUF)
+  - `Q6_K (16384x5120, output.weight)` FP32: `13.27 ms` (GGUF) -> **`8.43 ms`** (v5, **1.57x** vs GGUF)
+  - `Q6_K (16384x5120, output.weight)` INT8: `7.60 ms` (GGUF) -> **`5.08 ms`** (v5, **1.49x** vs GGUF, **`0.00e+00` bit-exact**)
+
+### 2. Unsloth Dynamic 2.0 / 3.0 / 3.1 Deep Research (Qwen3.8-27B Applicability)
+- **Sources:** [Unsloth Dynamic 3.0 GGUFs](https://unsloth.ai/docs/basics/dynamic-3.0-ggufs), [Unsloth Qwen3.8 Guide](https://unsloth.ai/docs/models/qwen3.8).
+- **Key Findings:**
+  1. **Hybrid GatedDeltaNet Layer Sensitivity:** In Qwen3.5/3.6/3.8 hybrid models, `ssm_out` (GDN output projection), `ffn_down`, and `output.weight` are the most quantization-sensitive tensors (errors in `ssm_out` compound recursively across the 48 GDN layers; errors in `output.weight` directly flip top-1 tokens). Unsloth Dynamic 3.0/3.1 keeps these sensitive tensors at higher precision (`Q5_K`/`Q6_K`/`Q8_0`) while quantizing insensitive projections (`qkv`, `gate_z`, `ffn_gate`, `ffn_up`) more aggressively, retired `MXFP4` from `Q2_K_XL`/`Q3_K_XL`/`Q4_K_XL`, and splits MTP (`blk.64`) out on smaller quants (~500 MB saved).
+  2. **Evaluation Metric Beyond Perplexity (`Divergence-300 @32` + Mean KLD):** Perplexity hides catastrophic greedy token flips on coding/agentic tasks. Unsloth evaluates quants by **Mean KL Divergence** and **32-token greedy trajectory agreement (`Divergence-300 @32`)** across 300 held-out coding/math/agent prompts (DeepSWE, Terminal Bench).
+  3. **Actionable Win Shipped in `v0.10.0` (`CWEN_DYNAMIC_INT8=1`):** Applies Unsloth's sensitivity map to runtime activation quantization: runs fast `Q8_0` INT8 on insensitive `Q4_0`/`Q4_1` projections (~88% of decode FLOPs) while automatically keeping `Q5_K` (`ssm_out`) and `Q6_K`/`Q6_KRS` (`output.weight`) in exact FP32!
+  4. **Next Milestone Opportunity (`v0.11.0`):** Unsloth's flagship `Qwen3.8-27B-UD-Q4_K_XL` uses GGML `Q4_K` (type 12) alongside `Q5_K`/`Q6_K`/`Q8_0`. Adding native `T_Q4_K` + `CWENR v5` `Q4_K` repacking will let `cwen` load Unsloth Dynamic 3.1 GGUFs directly out of the box.
+
