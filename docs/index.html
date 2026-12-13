@@ -121,7 +121,7 @@
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="./visual-walkthrough/">Open Fullscreen 3D Walkthrough (Three.js)</a>
-        <a class="btn btn-secondary" href="https://github.com/maci0/cwen/releases">Releases (v0.8.0)</a>
+        <a class="btn btn-secondary" href="https://github.com/maci0/cwen/releases">Releases (v0.9.0)</a>
         <a class="btn btn-secondary" href="https://github.com/maci0/cwen/blob/main/docs/DESIGN.md">Architecture Docs</a>
       </div>
     </section>
@@ -132,16 +132,16 @@
         <div class="stat-lbl">Aggregate 27B decode throughput (<code>-b 8</code>: 0.213 -> 1.138 tok/s on 2 AVX2 cores)</div>
       </div>
       <div class="stat">
-        <div class="stat-num green">-92.8% RSS</div>
-        <div class="stat-lbl">Full 27B Peak RSS: 1,969 MiB -> 141.3 MiB via sub-block <code>CWEN_STREAM=1</code> + <code>SREC_F16</code></div>
+        <div class="stat-num green">-94.0% RSS</div>
+        <div class="stat-lbl">Full 27B Peak RSS: 1,969 MiB -> 117.2 MiB via <code>CWEN_STREAM=1</code> + <code>CWEN_SREC_DAMP=1</code></div>
       </div>
       <div class="stat">
         <div class="stat-num green">-84.7% Ir</div>
         <div class="stat-lbl">Valgrind Callgrind instructions: 389.6M -> 59.5M (6.54x fewer CPU instructions)</div>
       </div>
       <div class="stat">
-        <div class="stat-num amber">16.98x</div>
-        <div class="stat-lbl"><code>Q6_K</code> batched GEMVB speedup (<code>Q8_K</code> 256-weight superblocks, 23.57 GF/s @ 0.098 cyc/op)</div>
+        <div class="stat-num amber">1M YaRN</div>
+        <div class="stat-lbl">Native 256K &amp; 1M YaRN RoPE context (<code>0.19 us</code> O(1) RoPE; 354x faster w/ DeltaS 4K)</div>
       </div>
     </section>
 
@@ -156,11 +156,15 @@
     </section>
 
     <section id="benchmarks">
-      <h2>Measured Benchmarks (v0.1.0 to v0.8.0)</h2>
+      <h2>Measured Benchmarks (v0.1.0 to v0.9.0)</h2>
       <p class="section-sub">
         All benchmarks measured at full 27B geometry (64 layers, 48 GDN + 16 Full Attn, AVX2+FMA+F16C) with bit-exact token verification.
       </p>
       <div class="chart-grid">
+        <div class="chart-card wide">
+          <h3>Long-Context Scaling: 4K to 262,144 (Native) &amp; 1,048,576 (YaRN 4x)</h3>
+          <img src="assets/v090_long_ctx_256k_1m.svg" alt="Long-context scaling 4K to 256K native and 1M YaRN" />
+        </div>
         <div class="chart-card wide">
           <h3>Multi-Sequence Batched Aggregate Throughput (-b B, 27B, 2T)</h3>
           <img src="assets/v060_batch_toks.svg" alt="Multi-sequence batch aggregate tok/s" />
