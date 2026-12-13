@@ -212,6 +212,11 @@ Auditing `maci0/cachelm` exposed five direct cache-hierarchy optimizations for `
      - Added opt-in lossless **FR-Spec `CWEN_SPEC_TOPV=N`** draft `lm_head` masking (`dflash_draft` & `mtp_draft`, `docs/assets/v0150_q8r4_frspec.svg`):
        - `Q6_KRS` `lm_head` (`248320x5120`) `B=1`: `64.30 ms` -> `top64K` **`20.46 ms` (3.14x)** -> `top32K` **`9.14 ms` (7.03x, `0.00e+00`)**.
        - `Q6_KRS` `lm_head` (`248320x5120`) `B=8`: `261.11 ms` -> `top32K` **`34.73 ms` (7.52x, saving `226 ms` per draft round)** while keeping target verification 100% full-vocab lossless.
+  9. **Shipped in `v0.16.0` (System I/O, Kernel Overhead, Streaming OMP Fusion, Static BSS, & Repeatable Chart Generator):**
+     - `strace -c -f` + `rusage` profiling revealed `1,725 madvise` (`263 ms`) and `3,459 futex` (`732 ms`) syscalls on a 2-token streaming decode, plus `2.78 MiB` static BSS.
+     - Fixed all three root causes: (a) 256 KiB floor in `madvise_range` (stops TLB shootdowns + page re-faults on tiny 1D norms/biases), (b) fused single-OMP-team `mlp()` under `CWEN_STREAM=1` + `strip=8192` `lm_head` without redundant trailing `madvise`, (c) unioned disjoint `Q8act_blk`/`Q8k_act_blk` (`-598 KiB` static BSS).
+     - Measured (3-token streaming decode, n=3 median, bit-exact `46094 110310 110310`): **wall `7.136 -> 6.461 s` (-9.5%, +10.5% tok/s, stdev `0.096 s`)**, **kernel `sys` `2.679 -> 2.223 s` (-17.0%)**, **`minflt` `719,444 -> 523,812` (-27.2%)**, **syscall time `1.001 -> 0.513 s` (-48.7%)**, **BSS `2.78 -> 2.21 MiB` (-20.5%)**.
+     - Added repeatable offline chart generator `python3 tools/gen_perf_charts.py` reading `docs/assets/perf_summary_v0160.json` -> `docs/assets/v0160_system_scaling.svg`.
 
 
 
