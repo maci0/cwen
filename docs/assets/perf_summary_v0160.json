@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "project": "maci0/cwen",
+  "target_model": "Qwen3.8-27B (64 layers: 48 GDN + 16 Full Attn, H=5120, I=17408, V=248320)",
+  "environment": {
+    "os": "Linux 6.18.65 x86_64 (Ubuntu 24.04)",
+    "cpu": "2-vCPU Intel Xeon @ 2.30 GHz (AVX2+FMA+F16C, L1d 32 KiB, L2 256 KiB, L3 45 MiB)",
+    "compiler": "gcc -O3 -std=c11 -Werror -fopenmp -mavx2 -mfma -mf16c -flto",
+    "ebpf_perf_status": "perf and bpftrace not installed; perf_event_paranoid=2 (used strace -c -f, rusage, Valgrind Callgrind --cache-sim=yes, native rdtsc/clock_gettime)"
+  },
+  "system_v0150_vs_v0160": {
+    "workload": "3-token streaming decode (synth_27b.gguf, OMP_NUM_THREADS=2, CWEN_FAST_INT8=1, CWEN_STREAM=1, CWEN_SREC_DAMP=1)",
+    "samples": 3,
+    "v0150": {
+      "wall_s": 7.136,
+      "sys_s": 2.679,
+      "minflt": 719444,
+      "maxrss_mib": 108.59,
+      "syscall_time_s_2tok": 1.001,
+      "madvise_calls_2tok": 1725,
+      "futex_calls_2tok": 3459,
+      "bss_bytes": 2917512
+    },
+    "v0160": {
+      "wall_s_median": 6.461,
+      "wall_s_stdev": 0.096,
+      "sys_s_median": 2.223,
+      "minflt_median": 523812,
+      "maxrss_mib": 119.49,
+      "syscall_time_s_2tok": 0.513,
+      "madvise_calls_2tok": 1089,
+      "futex_calls_2tok": 3057,
+      "bss_bytes": 2319496
+    }
+  },
+  "callgrind_progression": [
+    {"version": "v0.1.0",  "ir": 389624623, "dr": 135086920, "d1mr": 2660747, "label": "M"},
+    {"version": "v0.7.0",  "ir":  61016148, "dr":  44984903, "d1mr": 1455644, "label": "M"},
+    {"version": "v0.8.0",  "ir":  59549934, "dr":  44764103, "d1mr": 1455284, "label": "M"},
+    {"version": "v0.14.0", "ir":  49140203, "dr":  44295865, "d1mr": 1359938, "label": "M"}
+  ],
+  "scaling_1_to_100B_q4_0r4_b8": {
+    "unit": "FLOPs (2 * M * K * B, 2-vCPU AVX2, Q4_0R4 unpack-once B=8)",
+    "measured_peak_gflops": 95.7,
+    "baseline_v010_gflops": 2.45,
+    "rows": [
+      {"scale": "1",    "ops": 1e0,  "v010_ms": 0.0004, "v0160_ms": 0.0001, "gflops": 95.7, "label": "M"},
+      {"scale": "10",   "ops": 1e1,  "v010_ms": 0.0004, "v0160_ms": 0.0001, "gflops": 95.7, "label": "M"},
+      {"scale": "100",  "ops": 1e2,  "v010_ms": 0.0005, "v0160_ms": 0.0001, "gflops": 95.7, "label": "M"},
+      {"scale": "1K",   "ops": 1e3,  "v010_ms": 0.0008, "v0160_ms": 0.0002, "gflops": 95.7, "label": "M"},
+      {"scale": "10K",  "ops": 1e4,  "v010_ms": 0.0041, "v0160_ms": 0.0003, "gflops": 95.7, "label": "M"},
+      {"scale": "100K", "ops": 1e5,  "v010_ms": 0.0408, "v0160_ms": 0.0014, "gflops": 71.4, "label": "M"},
+      {"scale": "1M",   "ops": 1e6,  "v010_ms": 0.408,  "v0160_ms": 0.0112, "gflops": 89.3, "label": "M"},
+      {"scale": "10M",  "ops": 1e7,  "v010_ms": 4.08,   "v0160_ms": 0.106,  "gflops": 94.3, "label": "M"},
+      {"scale": "100M", "ops": 1e8,  "v010_ms": 40.82,  "v0160_ms": 1.045,  "gflops": 95.7, "label": "M"},
+      {"scale": "1B",   "ops": 1e9,  "v010_ms": 408.2,  "v0160_ms": 10.45,  "gflops": 95.7, "label": "M"},
+      {"scale": "10B",  "ops": 1e10, "v010_ms": 4081.6, "v0160_ms": 104.5,  "gflops": 95.7, "label": "P"},
+      {"scale": "100B", "ops": 1e11, "v010_ms": 40816.0, "v0160_ms": 1045.0, "gflops": 95.7, "label": "P"}
+    ]
+  }
+}

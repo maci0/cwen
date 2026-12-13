@@ -297,8 +297,14 @@ static double Yarn_orig_max, Yarn_factor, Yarn_beta_fast=32.0, Yarn_beta_slow=1.
    contract (propose <= max_draft ids from history) without touching this
    machinery; see docs/DESIGN.md PR17. */
 #define SPEC_BMAX 16
-static block_q8_act Q8act_blk[SPEC_BMAX * MAX_Q8_ACT_BLK] __attribute__((aligned(64)));
-static block_q8_K   Q8k_act_blk[SPEC_BMAX * MAX_Q8_K_ACT_BLK] __attribute__((aligned(64)));
+/* Q8act_blk (Q4/Q8) and Q8k_act_blk (Q4_K/Q5_K/Q6_K) have strictly disjoint lifetimes
+   inside single-matrix gemvb(): aliasing them in a union saves 598 KiB of static BSS. */
+static union {
+  block_q8_act q8[SPEC_BMAX * MAX_Q8_ACT_BLK];
+  block_q8_K   q8k[SPEC_BMAX * MAX_Q8_K_ACT_BLK];
+} Q8_blk_u __attribute__((aligned(64)));
+#define Q8act_blk   (Q8_blk_u.q8)
+#define Q8k_act_blk (Q8_blk_u.q8k)
 #define PF_CHUNK 8   /* prefill rows per batched pass (prefill_forward) */
 static int spec_enabled;
 static int Scfg_n_key = 16;     /* lookup key length (recent-match scan) */
@@ -7564,7 +7570,7 @@ static int ptr_in_map(const void *p, const void *base, size_t len) {
          (const char*)p<(const char*)base+len;
 }
 static void madvise_range(const void *p, size_t n, int advice) {
-  if(!p||!n) return;
+  if(!p||n<(256u*1024u)) return; /* keep tiny 1D norms/biases resident; avoid TLB shootdown storm */
   const char *base=NULL;
   size_t blen=0;
   if(ptr_in_map(p,Gmap,Gmap_len)){ base=(const char*)Gmap; blen=Gmap_len; }
@@ -8541,21 +8547,11 @@ mlp_down_omp(const Tensor *Wd, int Md, int Kd, int wd_nblk_q4,
 
 static void mlp(int layer) {
   const Tensor *Wg=&W[layer].ffn_gate, *Wu=&W[layer].ffn_up, *Wd=&W[layer].ffn_down;
-  if(g_streaming){
-    if(Wg->type==T_Q4_0RSI && dual_mat_ok(Wg,Wu)){
-      gemv_dual_same_shape(Wg,Wu,xb,hb,hb2);
-      stream_evict(Wg);
-    } else {
-      gemv(Wg,xb,hb); stream_evict(Wg);
-      gemv(Wu,xb,hb2); stream_evict(Wu);
-    }
-    silu_mul(hb,hb2,I);
-    gemv_add(Wd,hb,x); stream_evict(Wd);
-    return;
-  }
 #if CWEN_IDEA_SERIAL_MLP
   gemv(Wg, xb, hb); gemv(Wu, xb, hb2);
-  silu_mul(hb, hb2, I); gemv_add(Wd, hb, x); return;
+  silu_mul(hb, hb2, I); gemv_add(Wd, hb, x);
+  if(g_streaming){ stream_evict(Wg); stream_evict(Wu); stream_evict(Wd); }
+  return;
 #else
   int M=Wg->ne1, K=Wg->ne0;
   int Md=Wd->ne1, Kd=Wd->ne0;
@@ -8564,10 +8560,11 @@ static void mlp(int layer) {
   int gate_up_ok = (Wg->ne0==Wu->ne0 && Wg->ne1==Wu->ne1) && dual_mat_ok(Wg,Wu);
   int use=gemv_use_omp(M,K)||gemv_use_omp(Md,Kd);
   if(!use){
-    if(gate_up_ok) gemv_dual_same_shape(Wg,Wu,xb,hb,hb2);
-    else { gemv(Wg,xb,hb); gemv(Wu,xb,hb2); }
+    if(gate_up_ok){ gemv_dual_same_shape(Wg,Wu,xb,hb,hb2); if(g_streaming) stream_evict(Wg); }
+    else { gemv(Wg,xb,hb); if(g_streaming) stream_evict(Wg); gemv(Wu,xb,hb2); if(g_streaming) stream_evict(Wu); }
     silu_mul(hb, hb2, I);
     gemv_add(Wd, hb, x);
+    if(g_streaming) stream_evict(Wd);
     return;
   }
   const block_q8_act *qx=NULL;
@@ -8668,8 +8665,15 @@ static void mlp(int layer) {
         hb[i]=silu_one(gv)*uv;
       }
 #endif
+      if(g_streaming){
+#ifdef _OPENMP
+#pragma omp single
+#endif
+        { stream_evict(Wg); if(!il) stream_evict(Wu); }
+      }
       mlp_down_omp(Wd, Md, Kd, wd_nblk_q4, wd_fast, wd_fast_k, wd_use_sy, sy_buf, pfd);
     }
+    if(g_streaming) stream_evict(Wd);
     return;
   }
   int q4_pair=(qx!=NULL && Wg->type==T_Q4_0 && Wu->type==T_Q4_0 && Wg->ne0==Wu->ne0);
@@ -8845,8 +8849,15 @@ static void mlp(int layer) {
       }
     }
 #endif
+    if(g_streaming){
+#ifdef _OPENMP
+#pragma omp single
+#endif
+      { stream_evict(Wg); stream_evict(Wu); }
+    }
     mlp_down_omp(Wd, Md, Kd, wd_nblk_q4, wd_fast, wd_fast_k, wd_use_sy, sy_buf, pfd);
   }
+  if(g_streaming) stream_evict(Wd);
 #endif
 }
 
@@ -9862,7 +9873,7 @@ static void gemv_lm_head_n(const float *restrict xv, float *restrict yv, int M_l
     for(int r=lim;r<V;r++) yv[r]=-INFINITY;
     return;
   }
-  const int strip=4096;
+  const int strip=8192;
   size_t rb=row_bytes(out_w.type, out_w.ne0);
   if(!rb || out_w.type==T_Q4_0RS || out_w.type==T_Q4_0RSI){
     gemv(&out_w, xv, yv);
@@ -9881,7 +9892,6 @@ static void gemv_lm_head_n(const float *restrict xv, float *restrict yv, int M_l
     madvise_tensor(&sub, MADV_DONTNEED);
   }
   for(int r=lim;r<V;r++) yv[r]=-INFINITY;
-  madvise_tensor(&out_w, MADV_DONTNEED);
 }
 static void gemv_lm_head(const float *restrict xv, float *restrict yv) {
   gemv_lm_head_n(xv, yv, 0);
@@ -9895,7 +9905,7 @@ static void gemvb_lm_head_n(const float *X, float *Y, int B, int M_lim) {
     for(int b=0;b<B;b++) for(int r=lim;r<V;r++) Y[(size_t)b*V+r]=-INFINITY;
     return;
   }
-  const int strip=4096;
+  const int strip=8192;
   size_t rb=row_bytes(out_w.type, out_w.ne0);
   if(!rb || out_w.type==T_Q4_0RS || out_w.type==T_Q4_0RSI){
     gemvb(&out_w, X, H, Y, V, B);
@@ -9914,7 +9924,6 @@ static void gemvb_lm_head_n(const float *X, float *Y, int B, int M_lim) {
     madvise_tensor(&sub, MADV_DONTNEED);
   }
   for(int b=0;b<B;b++) for(int r=lim;r<V;r++) Y[(size_t)b*V+r]=-INFINITY;
-  madvise_tensor(&out_w, MADV_DONTNEED);
 }
 static void gemvb_lm_head(const float *X, float *Y, int B) {
   gemvb_lm_head_n(X, Y, B, 0);

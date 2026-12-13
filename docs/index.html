@@ -121,7 +121,7 @@
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="./visual-walkthrough/">Open Fullscreen 3D Walkthrough (Three.js)</a>
-        <a class="btn btn-secondary" href="https://github.com/maci0/cwen/releases">Releases (v0.15.0)</a>
+        <a class="btn btn-secondary" href="https://github.com/maci0/cwen/releases">Releases (v0.16.0)</a>
         <a class="btn btn-secondary" href="https://github.com/maci0/cwen/blob/main/docs/DESIGN.md">Architecture Docs</a>
       </div>
     </section>
@@ -136,8 +136,8 @@
         <div class="stat-lbl">Valgrind Callgrind: <code>389.6M -> 49.1M Ir</code> (<strong>7.93x fewer</strong>), <code>-67.2% Dr</code>, <code>-48.9% D1mr</code> + 512-bit VNNI</div>
       </div>
       <div class="stat">
-        <div class="stat-num green">-94.0% RSS</div>
-        <div class="stat-lbl">Full 27B Peak RSS: 1,969 MiB -> 117.2 MiB via <code>CWEN_STREAM=1</code> + <code>CWEN_SREC_DAMP=1</code></div>
+        <div class="stat-num green">-48.7% Sys</div>
+        <div class="stat-lbl">Streaming syscall time <code>-48.7%</code>, <code>minflt -27.2%</code>, BSS <code>-20.5%</code>, Peak RSS <code>-94.0%</code> (117 MiB)</div>
       </div>
       <div class="stat">
         <div class="stat-num amber">7.52x FR-Spec</div>
@@ -156,11 +156,15 @@
     </section>
 
     <section id="benchmarks">
-      <h2>Measured Benchmarks (v0.1.0 to v0.15.0)</h2>
+      <h2>Measured Benchmarks (v0.1.0 to v0.16.0)</h2>
       <p class="section-sub">
         All benchmarks measured at full 27B geometry (64 layers, 48 GDN + 16 Full Attn, AVX2+FMA+F16C) with bit-exact token verification.
       </p>
       <div class="chart-grid">
+        <div class="chart-card wide">
+          <h3>System I/O (-48.7% syscalls), BSS (-20.5%), &amp; 1 -> 100B Log-Log Scaling</h3>
+          <img src="assets/v0160_system_scaling.svg" alt="v0.16.0 System I/O, BSS, and 1 to 100B scaling benchmark" />
+        </div>
         <div class="chart-card wide">
           <h3>CWENR v5 Q8_0R4 (88.2 GF/s) &amp; FR-Spec Draft lm_head (7.52x)</h3>
           <img src="assets/v0150_q8r4_frspec.svg" alt="CWENR v5 Q8_0R4 and FR-Spec benchmark" />
