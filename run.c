@@ -3556,6 +3556,45 @@ dot_q4_0r4_4row_q8(const block_q4_0r4 *restrict w,
                    const block_q8_act *restrict qx, int nb,
                    float *restrict o0, float *restrict o1,
                    float *restrict o2, float *restrict o3) {
+#if defined(CWEN_AVX512)
+  if(!(qx==Q8act && Q8act_sparse) && (nb&1)==0){
+    __m512 acc0=_mm512_setzero_ps(), acc1=_mm512_setzero_ps();
+    __m512 acc2=_mm512_setzero_ps(), acc3=_mm512_setzero_ps();
+    const __m256i m4=_mm256_set1_epi8(0x0f);
+    const __m512i z0=_mm512_setzero_si512();
+    __m128 sb=_mm_setzero_ps();
+    for(int b=0;b<nb;b+=2){
+      const uint8_t *qa=w[b].qs, *qb=w[b+1].qs;
+      __m128 d4a=f16x4_to_f32x4(w[b].d), d4b=f16x4_to_f32x4(w[b+1].d);
+      __m128 dy4a=_mm_mul_ps(d4a,_mm_set1_ps(qx[b].d));
+      __m128 dy4b=_mm_mul_ps(d4b,_mm_set1_ps(qx[b+1].d));
+      sb=_mm_fmadd_ps(d4a,_mm_set1_ps(qx[b].dsum8),sb);
+      sb=_mm_fmadd_ps(d4b,_mm_set1_ps(qx[b+1].dsum8),sb);
+      __m512i yv=_mm512_inserti64x4(_mm512_castsi256_si512(_mm256_loadu_si256((const __m256i*)qx[b].qs)),
+                                    _mm256_loadu_si256((const __m256i*)qx[b+1].qs),1);
+      __m512i u0=_mm512_inserti64x4(_mm512_castsi256_si512(q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qa+ 0)),m4)),
+                                    q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+ 0)),m4),1);
+      __m512i u1=_mm512_inserti64x4(_mm512_castsi256_si512(q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qa+16)),m4)),
+                                    q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+16)),m4),1);
+      __m512i u2=_mm512_inserti64x4(_mm512_castsi256_si512(q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qa+32)),m4)),
+                                    q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+32)),m4),1);
+      __m512i u3=_mm512_inserti64x4(_mm512_castsi256_si512(q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qa+48)),m4)),
+                                    q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+48)),m4),1);
+      __m512 s0=_mm512_insertf32x8(_mm512_castps256_ps512(bcast_f32_0(dy4a)),bcast_f32_0(dy4b),1);
+      __m512 s1=_mm512_insertf32x8(_mm512_castps256_ps512(bcast_f32_1(dy4a)),bcast_f32_1(dy4b),1);
+      __m512 s2=_mm512_insertf32x8(_mm512_castps256_ps512(bcast_f32_2(dy4a)),bcast_f32_2(dy4b),1);
+      __m512 s3=_mm512_insertf32x8(_mm512_castps256_ps512(bcast_f32_3(dy4a)),bcast_f32_3(dy4b),1);
+      acc0=_mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_dpbusd_epi32(z0,u0,yv)),s0,acc0);
+      acc1=_mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_dpbusd_epi32(z0,u1,yv)),s1,acc1);
+      acc2=_mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_dpbusd_epi32(z0,u2,yv)),s2,acc2);
+      acc3=_mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_dpbusd_epi32(z0,u3,yv)),s3,acc3);
+    }
+    float sba[4]; _mm_storeu_ps(sba,sb);
+    *o0=_mm512_reduce_add_ps(acc0)+sba[0]; *o1=_mm512_reduce_add_ps(acc1)+sba[1];
+    *o2=_mm512_reduce_add_ps(acc2)+sba[2]; *o3=_mm512_reduce_add_ps(acc3)+sba[3];
+    return;
+  }
+#endif
 #if defined(__AVX2__)
   __m256 acc0=_mm256_setzero_ps(), acc1=_mm256_setzero_ps();
   __m256 acc2=_mm256_setzero_ps(), acc3=_mm256_setzero_ps();
@@ -3679,6 +3718,48 @@ dot_q4_1r4_4row_q8(const block_q4_1r4 *restrict w,
                    const block_q8_act *restrict qx, int nb,
                    float *restrict o0, float *restrict o1,
                    float *restrict o2, float *restrict o3) {
+#if defined(CWEN_AVX512)
+  if(!(qx==Q8act && Q8act_sparse) && (nb&1)==0){
+    __m512 acc0=_mm512_setzero_ps(), acc1=_mm512_setzero_ps();
+    __m512 acc2=_mm512_setzero_ps(), acc3=_mm512_setzero_ps();
+    const __m256i m4=_mm256_set1_epi8(0x0f);
+    const __m512i z0=_mm512_setzero_si512();
+    __m128 mb=_mm_setzero_ps();
+    for(int b=0;b<nb;b+=2){
+      const uint8_t *qa=w[b].qs, *qb=w[b+1].qs;
+      __m256 dm8a=_mm256_cvtph_ps(_mm_loadu_si128((const __m128i*)w[b].dm));
+      __m256 dm8b=_mm256_cvtph_ps(_mm_loadu_si128((const __m128i*)w[b+1].dm));
+      __m128 dmloa=_mm256_castps256_ps128(dm8a), dmhia=_mm256_extractf128_ps(dm8a,1);
+      __m128 dmlob=_mm256_castps256_ps128(dm8b), dmhib=_mm256_extractf128_ps(dm8b,1);
+      __m128 dy4a=_mm_mul_ps(_mm_shuffle_ps(dmloa,dmhia,0x88),_mm_set1_ps(qx[b].d));
+      __m128 dy4b=_mm_mul_ps(_mm_shuffle_ps(dmlob,dmhib,0x88),_mm_set1_ps(qx[b+1].d));
+      mb=_mm_fmadd_ps(_mm_shuffle_ps(dmloa,dmhia,0xDD),_mm_set1_ps(qx[b].sum_y),mb);
+      mb=_mm_fmadd_ps(_mm_shuffle_ps(dmlob,dmhib,0xDD),_mm_set1_ps(qx[b+1].sum_y),mb);
+      __m512i yv=_mm512_inserti64x4(_mm512_castsi256_si512(_mm256_loadu_si256((const __m256i*)qx[b].qs)),
+                                    _mm256_loadu_si256((const __m256i*)qx[b+1].qs),1);
+      __m512i u0=_mm512_inserti64x4(_mm512_castsi256_si512(q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qa+ 0)),m4)),
+                                    q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+ 0)),m4),1);
+      __m512i u1=_mm512_inserti64x4(_mm512_castsi256_si512(q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qa+16)),m4)),
+                                    q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+16)),m4),1);
+      __m512i u2=_mm512_inserti64x4(_mm512_castsi256_si512(q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qa+32)),m4)),
+                                    q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+32)),m4),1);
+      __m512i u3=_mm512_inserti64x4(_mm512_castsi256_si512(q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qa+48)),m4)),
+                                    q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+48)),m4),1);
+      __m512 s0=_mm512_insertf32x8(_mm512_castps256_ps512(bcast_f32_0(dy4a)),bcast_f32_0(dy4b),1);
+      __m512 s1=_mm512_insertf32x8(_mm512_castps256_ps512(bcast_f32_1(dy4a)),bcast_f32_1(dy4b),1);
+      __m512 s2=_mm512_insertf32x8(_mm512_castps256_ps512(bcast_f32_2(dy4a)),bcast_f32_2(dy4b),1);
+      __m512 s3=_mm512_insertf32x8(_mm512_castps256_ps512(bcast_f32_3(dy4a)),bcast_f32_3(dy4b),1);
+      acc0=_mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_dpbusd_epi32(z0,u0,yv)),s0,acc0);
+      acc1=_mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_dpbusd_epi32(z0,u1,yv)),s1,acc1);
+      acc2=_mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_dpbusd_epi32(z0,u2,yv)),s2,acc2);
+      acc3=_mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_dpbusd_epi32(z0,u3,yv)),s3,acc3);
+    }
+    float mba[4]; _mm_storeu_ps(mba,mb);
+    *o0=_mm512_reduce_add_ps(acc0)+mba[0]; *o1=_mm512_reduce_add_ps(acc1)+mba[1];
+    *o2=_mm512_reduce_add_ps(acc2)+mba[2]; *o3=_mm512_reduce_add_ps(acc3)+mba[3];
+    return;
+  }
+#endif
 #if defined(__AVX2__) && defined(__F16C__)
   __m256 acc0=_mm256_setzero_ps(), acc1=_mm256_setzero_ps();
   __m256 acc2=_mm256_setzero_ps(), acc3=_mm256_setzero_ps();
@@ -3821,7 +3902,41 @@ dot_q6_krs_2row_q8k(const uint8_t *restrict qs0, const block_q6_krs_sc *restrict
                     const block_q8_K *restrict qx, int n,
                     float *restrict o0, float *restrict o1) {
   int nb=n/QK_K;
-#if defined(__AVX2__)
+#if defined(CWEN_AVX512)
+  __m512 sumv0=_mm512_setzero_ps(), sumv1=_mm512_setzero_ps();
+  const __m512i z0=_mm512_setzero_si512();
+  const __m512i idx0=_mm512_set_epi32(3,3,3,3, 2,2,2,2, 1,1,1,1, 0,0,0,0);
+  const __m512i idx1=_mm512_set_epi32(7,7,7,7, 6,6,6,6, 5,5,5,5, 4,4,4,4);
+  const __m512i idx2=_mm512_set_epi32(11,11,11,11, 10,10,10,10, 9,9,9,9, 8,8,8,8);
+  const __m512i idx3=_mm512_set_epi32(15,15,15,15, 14,14,14,14, 13,13,13,13, 12,12,12,12);
+  for(int i=0;i<nb;i++){
+    const float d0=f16_fast(sc0[i].d)*qx[i].d;
+    const float d1=f16_fast(sc1[i].d)*qx[i].d;
+    const __m512i sc0_all=_mm512_cvtepi8_epi32(_mm_loadu_si128((const __m128i*)sc0[i].scales));
+    const __m512i sc1_all=_mm512_cvtepi8_epi32(_mm_loadu_si128((const __m128i*)sc1[i].scales));
+    const __m512i bsums=_mm512_cvtepi16_epi32(_mm256_loadu_si256((const __m256i*)qx[i].bsums));
+    const uint8_t *q0=qs0+(size_t)i*QK_K, *q1=qs1+(size_t)i*QK_K;
+    const int8_t *yq=qx[i].qs;
+    __m512i qv=_mm512_loadu_si512(yq+0);
+    __m512i acc0=_mm512_mullo_epi32(_mm512_dpbusd_epi32(z0,_mm512_loadu_si512(q0+0),qv),_mm512_permutexvar_epi32(idx0,sc0_all));
+    __m512i acc1=_mm512_mullo_epi32(_mm512_dpbusd_epi32(z0,_mm512_loadu_si512(q1+0),qv),_mm512_permutexvar_epi32(idx0,sc1_all));
+    qv=_mm512_loadu_si512(yq+64);
+    acc0=_mm512_add_epi32(acc0,_mm512_mullo_epi32(_mm512_dpbusd_epi32(z0,_mm512_loadu_si512(q0+64),qv),_mm512_permutexvar_epi32(idx1,sc0_all)));
+    acc1=_mm512_add_epi32(acc1,_mm512_mullo_epi32(_mm512_dpbusd_epi32(z0,_mm512_loadu_si512(q1+64),qv),_mm512_permutexvar_epi32(idx1,sc1_all)));
+    qv=_mm512_loadu_si512(yq+128);
+    acc0=_mm512_add_epi32(acc0,_mm512_mullo_epi32(_mm512_dpbusd_epi32(z0,_mm512_loadu_si512(q0+128),qv),_mm512_permutexvar_epi32(idx2,sc0_all)));
+    acc1=_mm512_add_epi32(acc1,_mm512_mullo_epi32(_mm512_dpbusd_epi32(z0,_mm512_loadu_si512(q1+128),qv),_mm512_permutexvar_epi32(idx2,sc1_all)));
+    qv=_mm512_loadu_si512(yq+192);
+    acc0=_mm512_add_epi32(acc0,_mm512_mullo_epi32(_mm512_dpbusd_epi32(z0,_mm512_loadu_si512(q0+192),qv),_mm512_permutexvar_epi32(idx3,sc0_all)));
+    acc1=_mm512_add_epi32(acc1,_mm512_mullo_epi32(_mm512_dpbusd_epi32(z0,_mm512_loadu_si512(q1+192),qv),_mm512_permutexvar_epi32(idx3,sc1_all)));
+    acc0=_mm512_sub_epi32(acc0,_mm512_slli_epi32(_mm512_mullo_epi32(sc0_all,bsums),5));
+    acc1=_mm512_sub_epi32(acc1,_mm512_slli_epi32(_mm512_mullo_epi32(sc1_all,bsums),5));
+    sumv0=_mm512_fmadd_ps(_mm512_cvtepi32_ps(acc0),_mm512_set1_ps(d0),sumv0);
+    sumv1=_mm512_fmadd_ps(_mm512_cvtepi32_ps(acc1),_mm512_set1_ps(d1),sumv1);
+  }
+  *o0=_mm512_reduce_add_ps(sumv0);
+  *o1=_mm512_reduce_add_ps(sumv1);
+#elif defined(__AVX2__)
   __m256 sumv0=_mm256_setzero_ps(), sumv1=_mm256_setzero_ps();
   const __m256i shuf01=_mm256_set_epi8(
     3,2,3,2,3,2,3,2,3,2,3,2,3,2,3,2, 1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0);
@@ -4250,7 +4365,46 @@ static void CWEN_HOT
 dot_q4_kr2_2row_q8k(const block_q4_kr2 *restrict w, const block_q8_K *restrict qx, int n,
                     float *restrict o0, float *restrict o1) {
   assert(n%QK_K==0);
-#if defined(__AVX2__)
+#if defined(CWEN_AVX512)
+  __m512 sumv0=_mm512_setzero_ps(), sumv1=_mm512_setzero_ps();
+  float ms0=0.f, ms1=0.f;
+  const __m256i m0f=_mm256_set1_epi8(0x0f);
+  const __m512i z0=_mm512_setzero_si512();
+  for(int i=0,nb=n/QK_K;i<nb;i++){
+    const float d0=f16_fast(w[i].d[0]), mn0=f16_fast(w[i].dmin[0]);
+    const float d1=f16_fast(w[i].d[1]), mn1=f16_fast(w[i].dmin[1]);
+    const float dy=qx[i].d;
+    const uint8_t *ql0=w[i].qs[0], *ql1=w[i].qs[1];
+    const int8_t *yq=qx[i].qs;
+    const int16_t *bs=qx[i].bsums;
+    __m512i acc0=_mm512_setzero_si512(), acc1=_mm512_setzero_si512();
+    int32_t msum0=0, msum1=0;
+    for(int is=0;is<8;is+=2){
+      __m256i l0=_mm256_loadu_si256((const __m256i*)ql0);
+      __m256i l1=_mm256_loadu_si256((const __m256i*)ql1);
+      __m512i u0=_mm512_inserti64x4(_mm512_castsi256_si512(_mm256_and_si256(l0,m0f)),
+                                    _mm256_and_si256(_mm256_srli_epi16(l0,4),m0f),1);
+      __m512i u1=_mm512_inserti64x4(_mm512_castsi256_si512(_mm256_and_si256(l1,m0f)),
+                                    _mm256_and_si256(_mm256_srli_epi16(l1,4),m0f),1);
+      __m512i qv=_mm512_loadu_si512(yq);
+      __m512i s0=_mm512_inserti64x4(_mm512_castsi256_si512(_mm256_set1_epi32(w[i].sc[0][is+0])),
+                                    _mm256_set1_epi32(w[i].sc[0][is+1]),1);
+      __m512i s1=_mm512_inserti64x4(_mm512_castsi256_si512(_mm256_set1_epi32(w[i].sc[1][is+0])),
+                                    _mm256_set1_epi32(w[i].sc[1][is+1]),1);
+      acc0=_mm512_add_epi32(acc0,_mm512_mullo_epi32(_mm512_dpbusd_epi32(z0,u0,qv),s0));
+      acc1=_mm512_add_epi32(acc1,_mm512_mullo_epi32(_mm512_dpbusd_epi32(z0,u1,qv),s1));
+      int32_t ba=(int32_t)bs[2*is+0]+(int32_t)bs[2*is+1];
+      int32_t bb=(int32_t)bs[2*is+2]+(int32_t)bs[2*is+3];
+      msum0+=(int32_t)w[i].mn[0][is+0]*ba+(int32_t)w[i].mn[0][is+1]*bb;
+      msum1+=(int32_t)w[i].mn[1][is+0]*ba+(int32_t)w[i].mn[1][is+1]*bb;
+      ql0+=32; ql1+=32; yq+=64;
+    }
+    sumv0=_mm512_fmadd_ps(_mm512_cvtepi32_ps(acc0),_mm512_set1_ps(d0*dy),sumv0);
+    sumv1=_mm512_fmadd_ps(_mm512_cvtepi32_ps(acc1),_mm512_set1_ps(d1*dy),sumv1);
+    ms0-=mn0*dy*(float)msum0; ms1-=mn1*dy*(float)msum1;
+  }
+  *o0=_mm512_reduce_add_ps(sumv0)+ms0; *o1=_mm512_reduce_add_ps(sumv1)+ms1;
+#elif defined(__AVX2__)
   __m256 sumv0=_mm256_setzero_ps(), sumv1=_mm256_setzero_ps();
   float ms0=0.f, ms1=0.f;
   const __m256i m0f=_mm256_set1_epi8(0x0f);
@@ -4416,7 +4570,49 @@ static void CWEN_HOT
 dot_q5_kr2_2row_q8k(const block_q5_kr2 *restrict w, const block_q8_K *restrict qx, int n,
                     float *restrict o0, float *restrict o1) {
   assert(n%QK_K==0);
-#if defined(__AVX2__)
+#if defined(CWEN_AVX512)
+  __m512 sumv0=_mm512_setzero_ps(), sumv1=_mm512_setzero_ps();
+  float ms0=0.f, ms1=0.f;
+  const __m256i m0f=_mm256_set1_epi8(0x0f), m01=_mm256_set1_epi8(0x01), m02=_mm256_set1_epi8(0x02);
+  const __m512i z0=_mm512_setzero_si512();
+  for(int i=0,nb=n/QK_K;i<nb;i++){
+    const float d0=f16_fast(w[i].d[0]), mn0=f16_fast(w[i].dmin[0]);
+    const float d1=f16_fast(w[i].d[1]), mn1=f16_fast(w[i].dmin[1]);
+    const float dy=qx[i].d;
+    const uint8_t *ql0=w[i].qs[0], *ql1=w[i].qs[1];
+    const int8_t *yq=qx[i].qs;
+    const int16_t *bs=qx[i].bsums;
+    __m256i qh0=_mm256_loadu_si256((const __m256i*)w[i].qh[0]);
+    __m256i qh1=_mm256_loadu_si256((const __m256i*)w[i].qh[1]);
+    __m512i acc0=_mm512_setzero_si512(), acc1=_mm512_setzero_si512();
+    int32_t msum0=0, msum1=0;
+    for(int is=0;is<8;is+=2){
+      __m256i l0=_mm256_loadu_si256((const __m256i*)ql0);
+      __m256i l1=_mm256_loadu_si256((const __m256i*)ql1);
+      __m512i u0=_mm512_inserti64x4(_mm512_castsi256_si512(q5_unpack_lo_u8_256(l0,qh0,m0f,m01)),
+                                    q5_unpack_hi_u8_256(l0,qh0,m0f,m02),1);
+      __m512i u1=_mm512_inserti64x4(_mm512_castsi256_si512(q5_unpack_lo_u8_256(l1,qh1,m0f,m01)),
+                                    q5_unpack_hi_u8_256(l1,qh1,m0f,m02),1);
+      __m512i qv=_mm512_loadu_si512(yq);
+      __m512i s0=_mm512_inserti64x4(_mm512_castsi256_si512(_mm256_set1_epi32(w[i].sc[0][is+0])),
+                                    _mm256_set1_epi32(w[i].sc[0][is+1]),1);
+      __m512i s1=_mm512_inserti64x4(_mm512_castsi256_si512(_mm256_set1_epi32(w[i].sc[1][is+0])),
+                                    _mm256_set1_epi32(w[i].sc[1][is+1]),1);
+      acc0=_mm512_add_epi32(acc0,_mm512_mullo_epi32(_mm512_dpbusd_epi32(z0,u0,qv),s0));
+      acc1=_mm512_add_epi32(acc1,_mm512_mullo_epi32(_mm512_dpbusd_epi32(z0,u1,qv),s1));
+      int32_t ba=(int32_t)bs[2*is+0]+(int32_t)bs[2*is+1];
+      int32_t bb=(int32_t)bs[2*is+2]+(int32_t)bs[2*is+3];
+      msum0+=(int32_t)w[i].mn[0][is+0]*ba+(int32_t)w[i].mn[0][is+1]*bb;
+      msum1+=(int32_t)w[i].mn[1][is+0]*ba+(int32_t)w[i].mn[1][is+1]*bb;
+      qh0=_mm256_srli_epi16(qh0,2); qh1=_mm256_srli_epi16(qh1,2);
+      ql0+=32; ql1+=32; yq+=64;
+    }
+    sumv0=_mm512_fmadd_ps(_mm512_cvtepi32_ps(acc0),_mm512_set1_ps(d0*dy),sumv0);
+    sumv1=_mm512_fmadd_ps(_mm512_cvtepi32_ps(acc1),_mm512_set1_ps(d1*dy),sumv1);
+    ms0-=mn0*dy*(float)msum0; ms1-=mn1*dy*(float)msum1;
+  }
+  *o0=_mm512_reduce_add_ps(sumv0)+ms0; *o1=_mm512_reduce_add_ps(sumv1)+ms1;
+#elif defined(__AVX2__)
   __m256 sumv0=_mm256_setzero_ps(), sumv1=_mm256_setzero_ps();
   float ms0=0.f, ms1=0.f;
   const __m256i m0f=_mm256_set1_epi8(0x0f), m01=_mm256_set1_epi8(0x01), m02=_mm256_set1_epi8(0x02);
