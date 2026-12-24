@@ -16,7 +16,7 @@
 #include <time.h>
 #include <errno.h>
 #ifndef CWEN_VERSION
-#define CWEN_VERSION "v0.19.0"
+#define CWEN_VERSION "v0.20.0"
 #endif
 #ifndef CWEN_DEFAULT_REPO
 #define CWEN_DEFAULT_REPO "maci0/cwen"
@@ -13543,7 +13543,7 @@ static int copy_file_atomic(const char *src, const char *dst) {
 
 static void update_usage(FILE *out) {
   fprintf(out,
-    "usage: run update|upgrade [--check] [--json] [--repo OWNER/REPO]\n"
+    "usage: cwen update|upgrade [--check] [--json] [--repo OWNER/REPO]\n"
     "Check GitHub Releases for a newer cwen version and rebuild/replace this binary.\n"
     "\n"
     "Options:\n"
@@ -13675,7 +13675,7 @@ static int cmd_update(int argc, char **argv) {
     char tgz[PATH_MAX], tar_url[320], built[PATH_MAX];
     snprintf(tgz,sizeof tgz,"%s/src.tar.gz",tmpdir);
     snprintf(tar_url,sizeof tar_url,"https://github.com/%s/archive/refs/tags/%s.tar.gz",repo,tag);
-    snprintf(built,sizeof built,"%s/run",tmpdir);
+    snprintf(built,sizeof built,"%s/cwen",tmpdir);
     const char *dl_av[]={"curl","-fsSL","-o",tgz,"--",tar_url,NULL};
     const char *un_av[]={"tar","-xzf",tgz,"-C",tmpdir,"--strip-components=1",NULL};
     const char *mk_av[]={"make","-C",tmpdir,"-B",avx_arg,NULL};
@@ -13699,9 +13699,9 @@ static int cmd_update(int argc, char **argv) {
 /* ---- main ---- */
 static void run_usage(FILE *out) {
   fprintf(out,
-    "usage: run [MODEL] [IDS_FILE] [N_PREDICT] [OPTIONS]\n"
-    "       run update|upgrade [--check] [--json] [--repo OWNER/REPO]\n"
-    "       run version\n"
+    "usage: cwen [MODEL] [IDS_FILE] [N_PREDICT] [OPTIONS]\n"
+    "       cwen update|upgrade [--check] [--json] [--repo OWNER/REPO]\n"
+    "       cwen version\n"
     "Argmax-generate token ids from raw little-endian int32 prompt ids.\n"
     "Generated ids go to stdout; logs go to stderr.\n"
     "\n"

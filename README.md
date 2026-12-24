@@ -6,7 +6,7 @@
 
 mmap Q4 GGUF · AVX2/AVX-512 kernels · GatedDeltaNet hybrid · lossless speculative decoding off the model's own MTP head · single-file `run.c`
 
-`make` · `./run model.gguf prompt.ids 96 -d 8` · lossless
+`make` · `./cwen model.gguf prompt.ids 96 -d 8` · lossless
 
 </div>
 
@@ -58,7 +58,7 @@ Or from an existing checkout:
 
 ```bash
 ./install.sh
-./run update --check   # or ./run upgrade to update in place
+./cwen update --check   # or ./cwen upgrade to update in place
 ```
 
 ### CWENR v5 weight sidecar
@@ -82,20 +82,20 @@ while keeping `Q5_K` `ssm_out` and `Q6_K` `output.weight` exact FP32).
 
 ```bash
 # the model's own MTP nextn head: no sidecar, picked up automatically
-CWEN_SPEC=1 ./run model.gguf prompt.ids 256 -d 8
+CWEN_SPEC=1 ./cwen model.gguf prompt.ids 256 -d 8
 
 # n-gram drafter instead (zero weights; great on repeats/code/tool calls)
-CWEN_MTP=0 CWEN_SPEC=1 ./run model.gguf prompt.ids 256 -d 8
+CWEN_MTP=0 CWEN_SPEC=1 ./cwen model.gguf prompt.ids 256 -d 8
 
 # trained DFlash2 drafter (~2 GiB sidecar, one-time pack)
 # fetch incoai/Qwen3.8-27B-DFlash2 with any HF client; the packer defaults
 # to the HF-cache snapshot (pass a path if you keep it elsewhere)
 .venv/bin/python tools/pack_dflash.py        # packs it -> model/dflash2.spec
-CWEN_DFLASH=model/dflash2.spec ./run model.gguf prompt.ids 256 -d 8
+CWEN_DFLASH=model/dflash2.spec ./cwen model.gguf prompt.ids 256 -d 8
 
 # persistent n-gram map + long context
 CWEN_SPEC=1 CWEN_NGRAM_CACHE=ngc.bin CWEN_CTX=16384 \
-  CWEN_ROPE_YARN=8192,4 ./run model.gguf prompt.ids 512 -d 8
+  CWEN_ROPE_YARN=8192,4 ./cwen model.gguf prompt.ids 512 -d 8
 ```
 
 Drafted blocks are verified in one sweep; accepted prefixes are exact target

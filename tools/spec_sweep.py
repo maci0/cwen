@@ -40,7 +40,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(
         description="Sweep CWEN_SPEC drafting knobs over the workload corpus."
     )
-    ap.add_argument("--run", type=str, default="./run", help="path to the run binary")
+    ap.add_argument("--run", type=str, default="./cwen", help="path to the cwen binary")
     ap.add_argument(
         "--model", type=str, default="model/Qwen3.8-27B-Q4_0.gguf", help="GGUF model path"
     )

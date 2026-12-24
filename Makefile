@@ -63,17 +63,17 @@ FORCE:
 
 .PHONY: all help setup lock pycheck clean check-loc lint gate ga-check golden verify verify-tsan verify-reproducible e2e verify-e2e e2e-full-c e2e-full-py verify-e2e-full ga bench-toks bench-spec idea-bench repack fuzz-seeds fuzz-run buildinfo bench-q4_gemv run_prof fuzz
 
-all: run
+all: cwen
 
 # Discoverability: every contributor entry point, one line each.
 help:
 	@echo "cwen dev commands"
 	@echo "  make setup        create .venv + install Python deps (hash-checked requirements.lock)"
 	@echo "  make lock         regenerate requirements.lock from requirements.txt"
-	@echo "  make              build ./run; add AVX512=1 for Zen4/5 peak"
+	@echo "  make              build ./cwen; add AVX512=1 for Zen4/5 peak"
 	@echo "  make verify       gemv goldens vs $(MODEL) (fast correctness loop)"
 	@echo "  make verify-tsan  gemv goldens under ThreadSanitizer (needs clang)"
-	@echo "  make verify-reproducible  rebuild-and-compare: bit-identical ./run across path/locale/TZ"
+	@echo "  make verify-reproducible  rebuild-and-compare: bit-identical ./cwen across path/locale/TZ"
 	@echo "  make gate         full gate: goldens + pinned decode chain (tools/test_speed_gates.sh)"
 	@echo "  make golden       regenerate the goldens verify checks (after weight change)"
 	@echo "  make bench-q4_gemv build the gemv bench alone"
@@ -88,7 +88,7 @@ help:
 	@echo "  tools/download.sh fetch the GGUF into model/"
 	@echo "  make ga           GA tune cwen_tune.h (long)"
 	@echo "  make ga-check     GA expression tree: Python eval vs emitted C, parser rejects"
-	@echo "  make bench-toks   end-to-end tok/s of ./run"
+	@echo "  make bench-toks   end-to-end tok/s of ./cwen"
 	@echo "  make idea-bench   A/B every CWEN_IDEA_* flag"
 	@echo "  make fuzz / fuzz-seeds / fuzz-run   loader fuzzing (needs clang)"
 	@echo "  make run_prof     profiling build for tools/profile_*.sh"
@@ -121,7 +121,7 @@ lock:
 pycheck:
 	@test -x .venv/bin/python || { echo "cwen: no .venv found; run 'make setup' first"; exit 1; }
 
-run: run.c cwen_tune.h $(BUILD_STAMP)
+cwen: run.c cwen_tune.h $(BUILD_STAMP)
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
 
 # Profiling binary: same flags the profile scripts used inline, now in one place.
@@ -143,7 +143,7 @@ check-loc:
 # + ruff (lint + format check) + ty. All must stay green.
 # shellcheck/cppcheck/ty are system packages; ruff comes from requirements.txt via make setup.
 lint: | pycheck
-	@shellcheck -S style tools/*.sh
+	@shellcheck -S style tools/*.sh install.sh
 	@cppcheck -q --enable=warning,performance,portability --check-level=exhaustive \
 	  --std=c11 --platform=unix64 --error-exitcode=1 run.c tools/fuzz_loader.c
 	@$(PY) -m ruff check tools/
@@ -152,7 +152,7 @@ lint: | pycheck
 	@echo "lint OK"
 
 clean:
-	rm -f run bench_q4_gemv bench_spec fuzz_loader run_prof bench_q4_gemv_tsan \
+	rm -f cwen run bench_q4_gemv bench_spec fuzz_loader run_prof bench_q4_gemv_tsan \
 	  $(BUILD_STAMP) $(BUILD_STAMP_PROF)
 
 # libFuzzer harness for every binary parser surface (GGUF, CWENR sidecar,
@@ -251,8 +251,8 @@ ga-check: | pycheck
 ga: | pycheck
 	$(PY) tools/ga_evolve.py --gens 6 --pop 12 --iters 5 --trials 1 --avx512
 
-# End-to-end tok/s (needs built run with AVX512 for peak)
-bench-toks: run | pycheck
+# End-to-end tok/s (needs built cwen with AVX512 for peak)
+bench-toks: cwen | pycheck
 	$(PY) tools/bench_toks.py --trials 3 --ns 2,4,8
 
 # A/B every CWEN_IDEA_* flag (gemv goldens + optional --toks)
@@ -264,11 +264,11 @@ repack: | pycheck
 	$(PY) tools/repack_q4.py $(MODEL) --sidecar-version 5
 
 # Partial e2e (4 layers residual)
-e2e: run | pycheck
+e2e: cwen | pycheck
 	$(PY) tools/e2e_ref.py --layers 4 --token 248044 --out golden/e2e
 	rm -rf golden/e2e_c && mkdir -p golden/e2e_c
 	$(PY) tools/mk_prompt_ids.py
-	CWEN_DUMP=golden/e2e_c CWEN_DUMP_LAYERS=4 ./run $(MODEL) prompt1.ids 0
+	CWEN_DUMP=golden/e2e_c CWEN_DUMP_LAYERS=4 ./cwen $(MODEL) prompt1.ids 0
 
 verify-e2e: e2e | pycheck
 	$(PY) tools/compare_e2e.py --ref golden/e2e --c golden/e2e_c
@@ -276,10 +276,10 @@ verify-e2e: e2e | pycheck
 
 # Full stack: 64 layers + logits + 2 decode tokens
 # C dump is fast (~5–20s). Python ref is slower (numpy); skip if golden/e2e_full already present.
-e2e-full-c: run | pycheck
+e2e-full-c: cwen | pycheck
 	rm -rf golden/e2e_full_c && mkdir -p golden/e2e_full_c
 	$(PY) tools/mk_prompt_ids.py
-	CWEN_DUMP=golden/e2e_full_c ./run $(MODEL) prompt1.ids 2 > golden/e2e_full_c/tokens.txt
+	CWEN_DUMP=golden/e2e_full_c ./cwen $(MODEL) prompt1.ids 2 > golden/e2e_full_c/tokens.txt
 
 e2e-full-py: | pycheck
 	$(PY) tools/e2e_ref.py --layers 0 --token 248044 --logits --gen 2 --out golden/e2e_full

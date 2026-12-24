@@ -66,7 +66,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(
         description="End-to-end tok/s for the cwen run binary (whole-process + decode-only)."
     )
-    ap.add_argument("--run", default="run", help="path to the run binary")
+    ap.add_argument("--run", default="cwen", help="path to the cwen binary")
     ap.add_argument("--model", default="model/Qwen3.8-27B-Q4_0.gguf", help="GGUF model path")
     ap.add_argument("--prompt", default="prompt1.ids", help="int32 prompt ids (written if missing)")
     ap.add_argument("--ns", default="2,4,8", help="comma list of n_predict values")

@@ -47,9 +47,9 @@ fi
 # `make e2e-full-c` (a self-consistent run alone is not evidence).
 EXPECT="17 15 17 15 95859 17 15 17"
 python3 tools/mk_prompt_ids.py
-t1=$(./run model/Qwen3.8-27B-Q4_0.gguf prompt1.ids 8 2>"$OUT/test_run.err") \
+t1=$(./cwen model/Qwen3.8-27B-Q4_0.gguf prompt1.ids 8 2>"$OUT/test_run.err") \
   || { echo "run failed"; cat "$OUT/test_run.err" >&2; exit 1; }
-t2=$(./run model/Qwen3.8-27B-Q4_0.gguf prompt1.ids 8 2>/dev/null) \
+t2=$(./cwen model/Qwen3.8-27B-Q4_0.gguf prompt1.ids 8 2>/dev/null) \
   || { echo "run (repeat) failed"; exit 1; }
 grep -Eq '^cwenr:.*(bound|split)' "$OUT/test_run.err" \
   || { echo "cwenr sidecar not bound; gate did not exercise CWENR path" >&2; exit 1; }

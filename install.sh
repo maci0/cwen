@@ -92,12 +92,15 @@ if [[ "$AVX512_FLAG" == "auto" ]]; then
 fi
 
 if [[ "$AVX512_FLAG" == "1" ]]; then
-  echo "cwen: building ./run (AVX-512 VNNI)..."
+  echo "cwen: building ./cwen (AVX-512 VNNI)..."
   make AVX512=1
 else
-  echo "cwen: building ./run (AVX2)..."
+  echo "cwen: building ./cwen (AVX2)..."
   make
 fi
+
+mkdir -p "$HOME/.local/bin"
+ln -sf "$ROOT/cwen" "$HOME/.local/bin/cwen"
 
 if [[ "$FETCH_MODEL" -eq 1 ]]; then
   echo "cwen: downloading pinned Qwen3.8-27B Q4_0 GGUF (~15 GiB)..."
@@ -110,7 +113,8 @@ fi
 
 cat <<'EOF'
 
-cwen is ready. Run your first prompt:
+cwen is ready (linked at ~/.local/bin/cwen). Run your first prompt:
   .venv/bin/python tools/tok.py "Hello" -o prompt.ids --chat
-  ./run model/Qwen3.8-27B-Q4_0.gguf prompt.ids 64
+  ./cwen model/Qwen3.8-27B-Q4_0.gguf prompt.ids 64
+  ./cwen update --check
 EOF

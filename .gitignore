@@ -1,4 +1,5 @@
 # build outputs
+/cwen
 /run
 /bench_q4_gemv
 /bench_spec

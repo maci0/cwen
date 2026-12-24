@@ -61,7 +61,8 @@ jobs:
           # The two bench binaries are not part of the default build; build
           # them here so their --help paths are exercised as intended.
           make bench-q4_gemv bench-spec
-          ./run --help > /dev/null
+          ./cwen --help > /dev/null
+          ./cwen --version > /dev/null
           ./bench_q4_gemv --help > /dev/null
           ./bench_spec --help > /dev/null
 
