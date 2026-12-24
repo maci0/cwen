@@ -11,9 +11,16 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <assert.h>
 #include <time.h>
 #include <errno.h>
+#ifndef CWEN_VERSION
+#define CWEN_VERSION "v0.19.0"
+#endif
+#ifndef CWEN_DEFAULT_REPO
+#define CWEN_DEFAULT_REPO "maci0/cwen"
+#endif
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -13302,12 +13309,406 @@ static int server_loop(void) {
   }
 }
 
+/* ---- self-update (update / upgrade) ---- */
+static const char *cwen_isa_tag(void) {
+#if defined(CWEN_AVX512)
+  return "avx512";
+#elif defined(__AVX2__)
+  return "avx2";
+#else
+  return "scalar";
+#endif
+}
+
+static int valid_repo_slug(const char *s) {
+  if(!s || !s[0]) return 0;
+  int slashes=0, seg=0;
+  size_t n=0;
+  for(const char *p=s; *p; p++, n++){
+    if(n>=128) return 0;
+    unsigned char c=(unsigned char)*p;
+    if(c=='/'){
+      if(seg==0 || slashes>0) return 0;
+      slashes=1; seg=0; continue;
+    }
+    if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'))
+      return 0;
+    if(c=='.' && p[1]=='.') return 0;
+    seg++;
+  }
+  return slashes==1 && seg>0;
+}
+
+static int valid_release_tag(const char *s) {
+  if(!s || !s[0]) return 0;
+  size_t n=0;
+  for(const char *p=s; *p; p++, n++){
+    if(n>=64) return 0;
+    unsigned char c=(unsigned char)*p;
+    if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'||c=='+'))
+      return 0;
+    if(c=='.' && p[1]=='.') return 0;
+  }
+  return 1;
+}
+
+static int parse_semver(const char *s, uint64_t out[3], int *prerelease) {
+  if(!s) return 0;
+  if(*s=='v') s++;
+  out[0]=out[1]=out[2]=0;
+  *prerelease=0;
+  int part=0;
+  if(!(*s>='0'&&*s<='9')) return 0;
+  while(*s && *s!='-' && *s!='+'){
+    if(*s=='.'){
+      part++;
+      if(part>=3) return 0;
+      s++;
+      if(!(*s>='0'&&*s<='9')) return 0;
+      continue;
+    }
+    if(!(*s>='0'&&*s<='9')) return 0;
+    uint64_t d=(uint64_t)(*s-'0');
+    if(out[part]>(UINT64_MAX-d)/10u) return 0;
+    out[part]=out[part]*10u+d;
+    s++;
+  }
+  if(*s=='-') *prerelease=1;
+  return 1;
+}
+
+static int semver_is_newer(const char *running, const char *latest) {
+  uint64_t a[3], b[3];
+  int ap=0, bp=0;
+  if(!parse_semver(running,a,&ap) || !parse_semver(latest,b,&bp)){
+    const char *r=(running[0]=='v')?running+1:running;
+    const char *l=(latest[0]=='v')?latest+1:latest;
+    return strcmp(r,l)!=0;
+  }
+  for(int i=0;i<3;i++){
+    if(a[i]!=b[i]) return b[i]>a[i];
+  }
+  if(ap!=bp) return ap && !bp;
+  return 0;
+}
+
+static int json_extract_str(const char *json, const char *key, char *out, size_t cap) {
+  char pat[64];
+  int pn=snprintf(pat,sizeof pat,"\"%s\"",key);
+  if(pn<=0 || (size_t)pn>=sizeof pat) return 0;
+  const char *p=json;
+  while((p=strstr(p,pat))!=NULL){
+    p+=(size_t)pn;
+    while(*p==' '||*p=='\t'||*p=='\n'||*p=='\r') p++;
+    if(*p!=':') continue;
+    p++;
+    while(*p==' '||*p=='\t'||*p=='\n'||*p=='\r') p++;
+    if(*p!='"') continue;
+    p++;
+    size_t k=0;
+    while(*p && *p!='"'){
+      if(*p=='\\' && p[1]){
+        p++;
+        if(*p=='/'||*p=='"'||*p=='\\'){
+          if(k+1<cap) out[k++]=*p;
+        }
+      } else {
+        if(k+1<cap) out[k++]=*p;
+      }
+      p++;
+    }
+    if(*p!='"') return 0;
+    out[k]='\0';
+    return 1;
+  }
+  return 0;
+}
+
+static void json_print_escaped(FILE *out, const char *s) {
+  fputc('"',out);
+  for(const unsigned char *p=(const unsigned char*)s; *p; p++){
+    if(*p=='"'||*p=='\\'){ fputc('\\',out); fputc((int)*p,out); }
+    else if(*p=='\n') fputs("\\n",out);
+    else if(*p=='\r') fputs("\\r",out);
+    else if(*p=='\t') fputs("\\t",out);
+    else if(*p>=0x20 && *p<0x7f) fputc((int)*p,out);
+  }
+  fputc('"',out);
+}
+
+static void print_update_json(const char *cur, const char *lat, int changed,
+                              const char *url, const char *installed_to) {
+  fputs("{\n  \"current\": ",stdout); json_print_escaped(stdout,cur);
+  fputs(",\n  \"latest\": ",stdout); json_print_escaped(stdout,lat);
+  fprintf(stdout,",\n  \"changed\": %s,\n  \"url\": ",changed?"true":"false");
+  json_print_escaped(stdout,url);
+  fputs(",\n  \"installed_to\": ",stdout); json_print_escaped(stdout,installed_to);
+  fputs("\n}\n",stdout);
+}
+
+static int run_exec_capture(const char *const *cargv, char *buf, size_t cap, size_t *out_n) {
+  int pfd[2];
+  if(pipe(pfd)!=0) return -1;
+  pid_t pid=fork();
+  if(pid<0){ close(pfd[0]); close(pfd[1]); return -1; }
+  if(pid==0){
+    close(pfd[0]);
+    if(dup2(pfd[1],STDOUT_FILENO)<0) _exit(127);
+    close(pfd[1]);
+    int n=0;
+    while(cargv[n]) n++;
+    char **av=malloc(((size_t)n+1u)*sizeof(char*));
+    if(!av) _exit(127);
+    for(int i=0;i<n;i++){
+      av[i]=strdup(cargv[i]);
+      if(!av[i]) _exit(127);
+    }
+    av[n]=NULL;
+    execvp(av[0],av);
+    _exit(127);
+  }
+  close(pfd[1]);
+  size_t tot=0;
+  while(tot+1<cap){
+    ssize_t r=read(pfd[0],buf+tot,cap-1-tot);
+    if(r<0){ if(errno==EINTR) continue; break; }
+    if(r==0) break;
+    tot+=(size_t)r;
+  }
+  buf[tot]='\0';
+  close(pfd[0]);
+  int st=0;
+  while(waitpid(pid,&st,0)<0 && errno==EINTR){}
+  if(out_n) *out_n=tot;
+  return (WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
+}
+
+static int run_exec_status(const char *const *cargv, int quiet_stdout) {
+  pid_t pid=fork();
+  if(pid<0) return -1;
+  if(pid==0){
+    if(quiet_stdout) (void)dup2(STDERR_FILENO,STDOUT_FILENO);
+    int n=0;
+    while(cargv[n]) n++;
+    char **av=malloc(((size_t)n+1u)*sizeof(char*));
+    if(!av) _exit(127);
+    for(int i=0;i<n;i++){
+      av[i]=strdup(cargv[i]);
+      if(!av[i]) _exit(127);
+    }
+    av[n]=NULL;
+    execvp(av[0],av);
+    _exit(127);
+  }
+  int st=0;
+  while(waitpid(pid,&st,0)<0 && errno==EINTR){}
+  return (WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
+}
+
+static int file_exists_mode(const char *path) {
+  struct stat st;
+  return stat(path,&st)==0;
+}
+
+static int copy_file_atomic(const char *src, const char *dst) {
+  char tmp[PATH_MAX];
+  int tn=snprintf(tmp,sizeof tmp,"%s.new.%ld",dst,(long)getpid());
+  if(tn<=0 || (size_t)tn>=sizeof tmp) return -1;
+  int in_fd=open(src,O_RDONLY);
+  if(in_fd<0) return -1;
+  int out_fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0755);
+  if(out_fd<0){ close(in_fd); return -1; }
+  char buf[65536];
+  int ok=1;
+  for(;;){
+    ssize_t r=read(in_fd,buf,sizeof buf);
+    if(r<0){ if(errno==EINTR) continue; ok=0; break; }
+    if(r==0) break;
+    ssize_t off=0;
+    while(off<r){
+      ssize_t w=write(out_fd,buf+off,(size_t)(r-off));
+      if(w<0){ if(errno==EINTR) continue; ok=0; break; }
+      off+=w;
+    }
+    if(!ok) break;
+  }
+  close(in_fd);
+  if(close(out_fd)!=0) ok=0;
+  if(!ok || chmod(tmp,0755)!=0 || rename(tmp,dst)!=0){
+    unlink(tmp);
+    return -1;
+  }
+  return 0;
+}
+
+static void update_usage(FILE *out) {
+  fprintf(out,
+    "usage: run update|upgrade [--check] [--json] [--repo OWNER/REPO]\n"
+    "Check GitHub Releases for a newer cwen version and rebuild/replace this binary.\n"
+    "\n"
+    "Options:\n"
+    "  --check             report the latest release without installing\n"
+    "  --json              print status as JSON\n"
+    "  --repo OWNER/REPO   GitHub repo to check (default: %s)\n"
+    "  -h, --help          this help\n",
+    CWEN_DEFAULT_REPO);
+}
+
+static int cmd_update(int argc, char **argv) {
+  int check_only=0, want_json=0;
+  const char *repo=CWEN_DEFAULT_REPO;
+  for(int i=2;i<argc;i++){
+    const char *a=argv[i];
+    if(!strcmp(a,"-h")||!strcmp(a,"--help")){ update_usage(stdout); return 0; }
+    if(!strcmp(a,"--check")){ check_only=1; continue; }
+    if(!strcmp(a,"--json")){ want_json=1; continue; }
+    if(!strcmp(a,"--repo")||!strcmp(a,"--update-repo")){
+      if(i+1>=argc){ fprintf(stderr,"cwen update: %s requires a value\n",a); return 2; }
+      repo=argv[++i];
+      continue;
+    }
+    fprintf(stderr,"cwen update: unknown option '%s'\n",a);
+    update_usage(stderr);
+    return 2;
+  }
+  if(!valid_repo_slug(repo)){
+    fprintf(stderr,"cwen update: invalid --repo '%s' (expected OWNER/REPO)\n",repo);
+    return 2;
+  }
+  char api_url[256];
+  int un=snprintf(api_url,sizeof api_url,"https://api.github.com/repos/%s/releases/latest",repo);
+  if(un<=0 || (size_t)un>=sizeof api_url){
+    fprintf(stderr,"cwen update: repo URL too long\n");
+    return 1;
+  }
+  char ua[64];
+  snprintf(ua,sizeof ua,"User-Agent: cwen/%s",CWEN_VERSION);
+  const char *curl_av[]={
+    "curl","-fsSL","-H","Accept: application/vnd.github+json","-H",ua,"--",api_url,NULL
+  };
+  size_t api_cap=256u*1024u;
+  char *body=malloc(api_cap);
+  if(!body){ fprintf(stderr,"cwen update: oom\n"); return 1; }
+  size_t got=0;
+  int rc=run_exec_capture(curl_av,body,api_cap,&got);
+  if(rc!=0 || got==0){
+    free(body);
+    fprintf(stderr,"cwen update: failed to fetch %s (curl exit %d)\n",api_url,rc);
+    return 1;
+  }
+  char tag[64], page[256];
+  if(!json_extract_str(body,"tag_name",tag,sizeof tag) || !valid_release_tag(tag)){
+    free(body);
+    fprintf(stderr,"cwen update: could not parse release tag from GitHub API response\n");
+    return 1;
+  }
+  if(!json_extract_str(body,"html_url",page,sizeof page))
+    snprintf(page,sizeof page,"https://github.com/%s/releases/tag/%s",repo,tag);
+  free(body);
+
+  int newer=semver_is_newer(CWEN_VERSION,tag);
+  if(!newer){
+    if(want_json) print_update_json(CWEN_VERSION,tag,0,page,"");
+    else printf("cwen %s is current (latest release: %s)\n",CWEN_VERSION,tag);
+    return 0;
+  }
+  if(check_only){
+    if(want_json) print_update_json(CWEN_VERSION,tag,0,page,"");
+    else printf("New release: %s (running %s)\n%s\n",tag,CWEN_VERSION,page);
+    return 0;
+  }
+  if(!want_json) printf("New release: %s (running %s)\nUpdating to %s...\n",tag,CWEN_VERSION,tag);
+
+  char exe_path[PATH_MAX];
+  ssize_t elen=readlink("/proc/self/exe",exe_path,sizeof exe_path-1);
+  if(elen<=0 || (size_t)elen>=sizeof exe_path){
+    fprintf(stderr,"cwen update: cannot resolve /proc/self/exe\n");
+    return 1;
+  }
+  exe_path[elen]='\0';
+  char exe_dir[PATH_MAX];
+  snprintf(exe_dir,sizeof exe_dir,"%s",exe_path);
+  char *slash=strrchr(exe_dir,'/');
+  if(!slash){ fprintf(stderr,"cwen update: unexpected executable path %s\n",exe_path); return 1; }
+  if(slash==exe_dir) exe_dir[1]='\0';
+  else *slash='\0';
+
+  char p_git[PATH_MAX], p_runc[PATH_MAX], p_mk[PATH_MAX];
+  int is_checkout=0;
+  if(snprintf(p_git,sizeof p_git,"%s/.git",exe_dir)<(int)sizeof p_git &&
+     snprintf(p_runc,sizeof p_runc,"%s/run.c",exe_dir)<(int)sizeof p_runc &&
+     snprintf(p_mk,sizeof p_mk,"%s/Makefile",exe_dir)<(int)sizeof p_mk){
+    is_checkout=file_exists_mode(p_git) && file_exists_mode(p_runc) && file_exists_mode(p_mk);
+  }
+
+#if defined(CWEN_AVX512)
+  const char *avx_arg="AVX512=1";
+#else
+  const char *avx_arg=NULL;
+#endif
+
+  if(is_checkout){
+    const char *fetch_av[]={"git","-C",exe_dir,"fetch","--tags","--quiet","origin",NULL};
+    if(run_exec_status(fetch_av,want_json)!=0){
+      fprintf(stderr,"cwen update: git fetch failed in %s\n",exe_dir);
+      return 1;
+    }
+    const char *ff_av[]={"git","-C",exe_dir,"merge","--ff-only","--quiet",tag,NULL};
+    if(run_exec_status(ff_av,want_json)!=0){
+      const char *co_av[]={"git","-C",exe_dir,"checkout","--detach","--quiet",tag,NULL};
+      if(run_exec_status(co_av,want_json)!=0){
+        fprintf(stderr,"cwen update: git checkout %s failed (working tree dirty?)\n",tag);
+        return 1;
+      }
+    }
+    const char *mk_av[]={"make","-C",exe_dir,"-B",avx_arg,NULL};
+    if(run_exec_status(mk_av,want_json)!=0){
+      fprintf(stderr,"cwen update: make rebuild failed in %s\n",exe_dir);
+      return 1;
+    }
+  } else {
+    char tmpdir[]="/tmp/cwen-update-XXXXXX";
+    if(!mkdtemp(tmpdir)){
+      perror("cwen update: mkdtemp");
+      return 1;
+    }
+    char tgz[PATH_MAX], tar_url[320], built[PATH_MAX];
+    snprintf(tgz,sizeof tgz,"%s/src.tar.gz",tmpdir);
+    snprintf(tar_url,sizeof tar_url,"https://github.com/%s/archive/refs/tags/%s.tar.gz",repo,tag);
+    snprintf(built,sizeof built,"%s/run",tmpdir);
+    const char *dl_av[]={"curl","-fsSL","-o",tgz,"--",tar_url,NULL};
+    const char *un_av[]={"tar","-xzf",tgz,"-C",tmpdir,"--strip-components=1",NULL};
+    const char *mk_av[]={"make","-C",tmpdir,"-B",avx_arg,NULL};
+    const char *rm_av[]={"rm","-rf","--",tmpdir,NULL};
+    int ok=(run_exec_status(dl_av,want_json)==0 &&
+            run_exec_status(un_av,want_json)==0 &&
+            run_exec_status(mk_av,want_json)==0 &&
+            copy_file_atomic(built,exe_path)==0);
+    (void)run_exec_status(rm_av,1);
+    if(!ok){
+      fprintf(stderr,"cwen update: download/build/install of %s failed\n",tag);
+      return 1;
+    }
+  }
+
+  if(want_json) print_update_json(CWEN_VERSION,tag,1,page,exe_path);
+  else printf("Installed %s to %s\n",tag,exe_path);
+  return 0;
+}
+
 /* ---- main ---- */
 static void run_usage(FILE *out) {
   fprintf(out,
     "usage: run [MODEL] [IDS_FILE] [N_PREDICT] [OPTIONS]\n"
+    "       run update|upgrade [--check] [--json] [--repo OWNER/REPO]\n"
+    "       run version\n"
     "Argmax-generate token ids from raw little-endian int32 prompt ids.\n"
     "Generated ids go to stdout; logs go to stderr.\n"
+    "\n"
+    "Subcommands:\n"
+    "  update      check GitHub Releases and rebuild/replace this binary\n"
+    "  upgrade     alias for update\n"
+    "  version     print version and build ISA\n"
     "\n"
     "Arguments:\n"
     "  MODEL       GGUF model path (default: model/Qwen3.8-27B-Q4_0.gguf)\n"
@@ -13316,6 +13717,7 @@ static void run_usage(FILE *out) {
     "\n"
     "Options:\n"
     "  -h, --help              this help\n"
+    "  -V, --version           print version and build ISA\n"
     "  -b, --batch B           batched decode across B sequences (1..8, default 1;\n"
     "                          overrides CWEN_BATCH)\n"
     "  -d, --draft-tokens N    speculate up to N drafted tokens per verify\n"
@@ -13369,6 +13771,14 @@ static void run_usage(FILE *out) {
 }
 
 int main(int argc, char **argv) {
+  if(argc>=2){
+    if(!strcmp(argv[1],"update")||!strcmp(argv[1],"upgrade"))
+      return cmd_update(argc,argv);
+    if(!strcmp(argv[1],"version")||!strcmp(argv[1],"--version")||!strcmp(argv[1],"-V")){
+      printf("cwen %s (%s)\n",CWEN_VERSION,cwen_isa_tag());
+      return 0;
+    }
+  }
   const char *model="model/Qwen3.8-27B-Q4_0.gguf";
   const char *ids_path=NULL;
   int n_predict=16;
@@ -13378,6 +13788,10 @@ int main(int argc, char **argv) {
   for(int i=1;i<argc;i++){
     const char *a=argv[i];
     if(!strcmp(a,"-h")||!strcmp(a,"--help")){run_usage(stdout);return 0;}
+    if(!strcmp(a,"-V")||!strcmp(a,"--version")){
+      printf("cwen %s (%s)\n",CWEN_VERSION,cwen_isa_tag());
+      return 0;
+    }
     if(a[0]=='-'&&a[1]){
       int is_draft=!strcmp(a,"-d")||!strcmp(a,"--draft-tokens")
                    ||!strcmp(a,"--spec-draft-n-max");

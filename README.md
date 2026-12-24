@@ -58,6 +58,7 @@ Or from an existing checkout:
 
 ```bash
 ./install.sh
+./run update --check   # or ./run upgrade to update in place
 ```
 
 ### CWENR v5 weight sidecar
