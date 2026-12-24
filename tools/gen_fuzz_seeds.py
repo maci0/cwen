@@ -96,13 +96,13 @@ def frames(*words):
 
 
 EOF_SENTINEL = 0xFFFFFFFF
-# Model geometry from run.c: token ids live in [0,V); server_read_frame
+# Model geometry from cwen.c: token ids live in [0,V); server_read_frame
 # validates both frame header words against the context window (g_ctx,
 # CWEN_CTX, default 4096), not the MAX_SEQ enum ceiling.
 V = 248320
 G_CTX = 4096
 
-NKEY = 16  # run.c Scfg_n_key default; ng_load refuses maps from other configs
+NKEY = 16  # cwen.c Scfg_n_key default; ng_load refuses maps from other configs
 
 
 def ngc2(entries, vocab=V, n_key=NKEY, used=None):

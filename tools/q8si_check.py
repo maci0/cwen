@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate the paired split-Q8 (Q8SI) container + dual-dot math offline.
 
-Reimplements run.c dot_q8si in numpy over the real layers.0.mlp_gu /
+Reimplements cwen.c dot_q8si in numpy over the real layers.0.mlp_gu /
 layers.0.attn_kv payloads, then checks:
   1. dequant rows A/B match safetensors gate/up / k/v rows (quant error only)
   2. dual-dot outputs for synthetic x match per-row matmul

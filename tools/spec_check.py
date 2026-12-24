@@ -59,7 +59,7 @@ def run_once(
         capture_output=True,
         text=True,
         env=env,
-        # explicit decode: run.c stderr can carry non-ASCII path bytes
+        # explicit decode: cwen.c stderr can carry non-ASCII path bytes
         encoding="utf-8",
         errors="replace",
     )

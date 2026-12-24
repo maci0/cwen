@@ -57,7 +57,7 @@ need_cmd() {
 need_cmd gcc
 need_cmd make
 
-if [[ -f run.c && -f Makefile && -f tools/download.sh ]]; then
+if [[ -f cwen.c && -f Makefile && -f tools/download.sh ]]; then
   ROOT="$(pwd)"
 else
   need_cmd git

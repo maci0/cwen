@@ -1,4 +1,4 @@
-/* libFuzzer harness for the untrusted-input parsers in run.c.
+/* libFuzzer harness for the untrusted-input parsers in cwen.c.
    Build: make fuzz    Smoke run: make fuzz-run
 
    Each input is parsed five ways: once as a GGUF container
@@ -79,7 +79,7 @@ static uint32_t rd_le32(const uint8_t *p) {
 }
 
 /* Independent reference decoder for the request protocol documented in
-   run.c: <u32 n_prompt><u32 n_gen><n_prompt * i32>, little-endian. Reject =
+   cwen.c: <u32 n_prompt><u32 n_gen><n_prompt * i32>, little-endian. Reject =
    consume the declared payload and reply 0; short header or payload = close;
    0xffffffff in a header word is the reserved EOF sentinel and also closes.
    Deliberately written from the spec text, not by copying the parser: any

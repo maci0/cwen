@@ -50,7 +50,7 @@ F_Q6K_SPLIT = 5
 F_Q4K_PACK2 = 6
 F_Q5K_PACK2 = 7
 F_Q8_PACK4 = 8
-STAMP_TAG = 0x4E455743  # b"CWEN"; pairs with CWENR_STAMP_TAG in run.c
+STAMP_TAG = 0x4E455743  # b"CWEN"; pairs with CWENR_STAMP_TAG in cwen.c
 
 # (primary_suffix, partner_suffix): primary written first as IL_A
 PAIR_SUFFIXES = (

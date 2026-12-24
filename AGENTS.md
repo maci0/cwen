@@ -1,6 +1,6 @@
 # cwen agent rules
 
-Correctness and security first, then speed, then style. Prefer a lean `run.c`; no hard LOC cap.
+Correctness and security first, then speed, then style. Prefer a lean `cwen.c`; no hard LOC cap.
 
 ## Fusion style
 
@@ -50,7 +50,7 @@ Fuse for speed without mega-functions (`gemv2`, `gemv3`, `layer_fused_all`). Kee
 
 ## Norms
 
-- Pure C, single-file `run.c`; tools in `tools/`.
+- Pure C, single-file `cwen.c`; tools in `tools/`.
 - Offline Q4_0 → CWENR via `make repack` / `tools/repack_q4.py`; no at-load heap repack.
 - Zen: default OpenMP on one CCD (`CWEN_OMP_THREADS` 16); `make AVX512=1` for peak.
 - No AI attribution in commits or comments. No em dashes in prose.

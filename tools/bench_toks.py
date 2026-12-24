@@ -48,7 +48,7 @@ def run_once(
         [str(run), str(model), str(prompt), str(n_pred)],
         capture_output=True,
         text=True,
-        # run.c echoes user paths into stderr; decode explicitly so a non-ASCII
+        # cwen.c echoes user paths into stderr; decode explicitly so a non-ASCII
         # or non-UTF-8 filename can never crash the harness on LC_ALL=C
         encoding="utf-8",
         errors="replace",

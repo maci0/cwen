@@ -93,7 +93,7 @@ help:
 	@echo "  make fuzz / fuzz-seeds / fuzz-run   loader fuzzing (needs clang)"
 	@echo "  make run_prof     profiling build for tools/profile_*.sh"
 	@echo "  make buildinfo    print toolchain + flags snapshot"
-	@echo "  make check-loc    run.c line count (informational)"
+	@echo "  make check-loc    cwen.c line count (informational)"
 	@echo "  make lint         static analysis: shellcheck + cppcheck + ruff (venv) + ty"
 	@echo "  make clean        remove built binaries"
 
@@ -121,11 +121,11 @@ lock:
 pycheck:
 	@test -x .venv/bin/python || { echo "cwen: no .venv found; run 'make setup' first"; exit 1; }
 
-cwen: run.c cwen_tune.h $(BUILD_STAMP)
+cwen: cwen.c cwen_tune.h $(BUILD_STAMP)
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
 
 # Profiling binary: same flags the profile scripts used inline, now in one place.
-run_prof: run.c cwen_tune.h $(BUILD_STAMP_PROF)
+run_prof: cwen.c cwen_tune.h $(BUILD_STAMP_PROF)
 	$(CC) $(PROF_CFLAGS) -o $@ $< $(PROF_LDFLAGS)
 
 # Recorded build environment: toolchain + flags snapshot for reproducibility.
@@ -137,7 +137,7 @@ buildinfo:
 
 # Informational only (no hard cap).
 check-loc:
-	@echo "run.c: $$(wc -l < run.c) lines"
+	@echo "cwen.c: $$(wc -l < cwen.c) lines"
 
 # Static analysis gate: shellcheck + cppcheck(warning,performance,portability)
 # + ruff (lint + format check) + ty. All must stay green.
@@ -145,7 +145,7 @@ check-loc:
 lint: | pycheck
 	@shellcheck -S style tools/*.sh install.sh
 	@cppcheck -q --enable=warning,performance,portability --check-level=exhaustive \
-	  --std=c11 --platform=unix64 --error-exitcode=1 run.c tools/fuzz_loader.c
+	  --std=c11 --platform=unix64 --error-exitcode=1 cwen.c tools/fuzz_loader.c
 	@$(PY) -m ruff check tools/
 	@$(PY) -m ruff format --check tools/
 	@ty check
@@ -159,10 +159,10 @@ clean:
 # DFlash .spec, request frames, NGC2 cache round trip); needs clang.
 FUZZ_CC  ?= clang
 FUZZ_OUT ?= fuzz_out
-fuzz: run.c tools/fuzz_loader.c cwen_tune.h
+fuzz: cwen.c tools/fuzz_loader.c cwen_tune.h
 	$(FUZZ_CC) -O1 -g -std=c11 -mavx2 -mfma -mf16c \
 	  -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
-	  -DCWEN_FUZZ_LOADER -o fuzz_loader run.c tools/fuzz_loader.c -lm
+	  -DCWEN_FUZZ_LOADER -o fuzz_loader cwen.c tools/fuzz_loader.c -lm
 
 # Deterministic hand-built format heads (GGUF / CWENR / DFlash .spec) and
 # request-frame streams for the mutator.
@@ -177,17 +177,17 @@ fuzz-run: fuzz
 	  -rss_limit_mb=4096 -malloc_limit_mb=2048 -timeout=5 -close_fd_mask=3
 
 
-# Bench harness compiles only the gemv slice of run.c; the rest of the file
+# Bench harness compiles only the gemv slice of cwen.c; the rest of the file
 # is unused by construction here, so drop just that one warning class.
-bench-q4_gemv: run.c cwen_tune.h $(BUILD_STAMP)
+bench-q4_gemv: cwen.c cwen_tune.h $(BUILD_STAMP)
 	$(CC) $(CFLAGS) -Wno-unused-function -DCWEN_BENCH_Q4_GEMV \
-	  -o bench_q4_gemv run.c $(LDFLAGS)
+	  -o bench_q4_gemv cwen.c $(LDFLAGS)
 
 # Block-speculation microbench: gemvb scaling + correctness, snapshot
 # rollback cost, verify-block vs serial sweep. Same TU, spec slice.
-bench-spec: run.c cwen_tune.h $(BUILD_STAMP)
+bench-spec: cwen.c cwen_tune.h $(BUILD_STAMP)
 	$(CC) $(CFLAGS) -Wno-unused-function -DCWEN_BENCH_SPEC \
-	  -o bench_spec run.c $(LDFLAGS)
+	  -o bench_spec cwen.c $(LDFLAGS)
 
 # The verify set: four layer-0 gemvs + output.weight (Q6_K). ffn_gate is the
 # one interleaved-pair tensor (CWENR v4 T_Q4_0RSI side A): without it no
@@ -214,7 +214,7 @@ verify: bench-q4_gemv | pycheck
 # Same golden set as 'verify' under ThreadSanitizer (needs clang): the bench
 # binary is instrumented, libgomp's own suspend/resume traffic is silenced via
 # tools/tsan-omp.supp; any other report exits nonzero and fails the target.
-bench-q4_gemv_tsan: run.c cwen_tune.h
+bench-q4_gemv_tsan: cwen.c cwen_tune.h
 	clang -O1 -g -std=c11 -fopenmp -mavx2 -mfma -mf16c \
 	  -fsanitize=thread -DCWEN_BENCH_Q4_GEMV -Wno-unused-function \
 	  -o bench_q4_gemv_tsan $< -lm

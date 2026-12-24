@@ -1,5 +1,5 @@
 [tool.ruff]
-# tools/ scripts only; run.c is checked by the C toolchain (see `make lint`).
+# tools/ scripts only; cwen.c is checked by the C toolchain (see `make lint`).
 line-length = 100
 # Track .python-version (3.13): ruff gates upgrades to newer syntax.
 target-version = "py313"

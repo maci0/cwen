@@ -13636,7 +13636,7 @@ static int cmd_update(int argc, char **argv) {
   char p_git[PATH_MAX], p_runc[PATH_MAX], p_mk[PATH_MAX];
   int is_checkout=0;
   if(snprintf(p_git,sizeof p_git,"%s/.git",exe_dir)<(int)sizeof p_git &&
-     snprintf(p_runc,sizeof p_runc,"%s/run.c",exe_dir)<(int)sizeof p_runc &&
+     snprintf(p_runc,sizeof p_runc,"%s/cwen.c",exe_dir)<(int)sizeof p_runc &&
      snprintf(p_mk,sizeof p_mk,"%s/Makefile",exe_dir)<(int)sizeof p_mk){
     is_checkout=file_exists_mode(p_git) && file_exists_mode(p_runc) && file_exists_mode(p_mk);
   }

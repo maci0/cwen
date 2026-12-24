@@ -33,7 +33,7 @@ GOLDENS = [
 ]
 
 # (name, extra -D flags). baseline first.
-# Flags retired from run.c (measured, rejected or shipped unconditionally):
+# Flags retired from cwen.c (measured, rejected or shipped unconditionally):
 # MULTIROW, VNNI, COPY_X, BG_STREAM, POPULATE, WARM, HELP_PF, MLP_TEAM
 # (one-team mlp is now the only implementation).
 IDEAS = [
@@ -84,7 +84,7 @@ def gcc_compile(extra: list[str], flags: list[str], out_bin: Path) -> tuple[bool
         *flags,
         "-o",
         str(out_bin),
-        str(ROOT / "run.c"),
+        str(ROOT / "cwen.c"),
         "-lm",
     ]
     r = subprocess.run(

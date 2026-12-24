@@ -96,7 +96,7 @@ class Tensor:
 
 
 def _read_str(mv: memoryview, off: int) -> tuple[str, int]:
-    # Bounds-checked like run.c's loader ("truncated"/"str long"): slicing
+    # Bounds-checked like cwen.c's loader ("truncated"/"str long"): slicing
     # clamps silently, so without these a cut-off file yields a short string
     # plus a bogus running offset instead of a named error. Strict UTF-8 is
     # per spec; the wrapper only adds location context to the failure.
@@ -140,7 +140,7 @@ def _read_val(mv: memoryview, off: int, t: int) -> tuple[Any, int]:
 
 
 def _skip_val(mv: memoryview, off: int, t: int, depth: int = 0) -> int:
-    # Same depth-64 cap as run.c's skip_val: hostile deep array nesting must
+    # Same depth-64 cap as cwen.c's skip_val: hostile deep array nesting must
     # fail with a named error instead of exhausting the interpreter stack.
     if depth > 64:
         raise ValueError("kv nest too deep")
@@ -216,7 +216,7 @@ class GGUF:
                 name, off = _read_str(view, off)
                 (n_dims,) = struct.unpack_from("<I", view, off)
                 off += 4
-                # Same n_dims <= 4 bound as run.c's loader: the format string
+                # Same n_dims <= 4 bound as cwen.c's loader: the format string
                 # below is built from this count, so an unbounded u32 would
                 # let a hostile file drive a multi-GiB allocation.
                 if n_dims > 4:

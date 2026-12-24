@@ -196,10 +196,10 @@ tok/s via wall(n=8)−wall(n=2). Evidence: `SCRATCH/dram_mc/`.
 **What works:** during `gdn_step`, every head touches 64 KiB of the *next* layer’s
 head mat (qkv/wq) at 64 B stride (~3 MiB over LVH=48). MC was idle while S lived
 in L3; streaming next weights overlaps DRAM with GDN compute. Tokens still
-`2 653`. Prefer a lean `run.c` (no hard LOC cap).
+`2 653`. Prefer a lean `cwen.c` (no hard LOC cap).
 
 Later note (2026-08): `POPULATE=1` / `WARM=1` **are** the shipped defaults in
-`run.c` despite the rejects above (those were measured before the CWENR path
+`cwen.c` despite the rejects above (those were measured before the CWENR path
 existed). Residency is paid once at load (`mmap_resident_ex`); on the CWENR path
 the GGUF warm is deferred and rebound Q4 pages are dropped
 (`warm_live_gguf_tensors` + `MADV_DONTNEED`).

@@ -8,12 +8,12 @@ systemd-run --user --scope -p MemoryMax=20G. Raw logs: .scratch/q6/logs/.*
 
 ## What was built
 
-1. `dot_q6_K` AVX-512 branch (run.c). 16 lanes span exactly one 16-weight
+1. `dot_q6_K` AVX-512 branch (cwen.c). 16 lanes span exactly one 16-weight
    scale group. Per 128-weight half, 3 chunk loads serve all 8 groups;
    nibble/high-bit assembly in vector registers replaces the AVX2 branch's
    scalar `_mm256_setr_epi32` per 8 weights. 8 accumulators, one reduction
    per row. Activation prefetch dropped (20 KB, resident after row 0).
-2. `dot_q6_bcol` for B=2..8 (run.c). Each 16-weight group decodes to one
+2. `dot_q6_bcol` for B=2..8 (cwen.c). Each 16-weight group decodes to one
    vector, then FMAs against every activation column. One accumulator per
    column. B is compile-time via the gemvb dispatch switch, so the
    accumulator array allocates to registers; B=1 and B=9..16 keep the

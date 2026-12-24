@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack the DFlash2 drafter safetensors into cwen's .spec container.
 
-Container type ids mirror run.c kernels (0=F32, 1=Q4_0R, 2=Q8_0). This packer
+Container type ids mirror cwen.c kernels (0=F32, 1=Q4_0R, 2=Q8_0). This packer
 emits Q8_0 for every matmul tensor (attention/MLP projections, selector
 codebooks, conv kernel projections) and F32 for norms and conv base kernels;
 Q8_0 is required in practice because 4-bit drafter weights lose argmax
@@ -270,7 +270,7 @@ def main() -> int:
         for name, ne0, ne1, typ, o, nb in entries:
             nm = name.encode("utf-8")
             if len(nm) > 63:
-                # run.c reads a fixed 64B name field and strcmps it verbatim;
+                # cwen.c reads a fixed 64B name field and strcmps it verbatim;
                 # a silent byte-truncation could split a UTF-8 sequence and
                 # yield an entry that can never match. Fail here instead.
                 raise ValueError(name)

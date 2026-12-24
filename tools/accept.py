@@ -56,7 +56,7 @@ def main() -> int:
     mp = args.dir / "meta.json"
     if mp.is_file():
         meta = json.loads(mp.read_text(encoding="utf-8"))
-    # Mirror bench_q4_gemv's internal gate (run.c): tiny abs error passes
+    # Mirror bench_q4_gemv's internal gate (cwen.c): tiny abs error passes
     # outright; in the soft band abs is capped by --atol and rel must stay
     # small. Absolute error is the real signal for Q4; rel blows up near zero.
     ok = ma <= 1e-4 or (ma <= args.atol and mr <= 0.02)

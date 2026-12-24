@@ -14,7 +14,7 @@ make >/dev/null
 a=$(sha256sum cwen | awk '{print $1}')
 
 mkdir -p "$OUT/build2"
-cp run.c cwen_tune.h Makefile "$OUT/build2/"
+cp cwen.c cwen_tune.h Makefile "$OUT/build2/"
 (cd "$OUT/build2" && LC_ALL=C TZ=Asia/Tokyo SOURCE_DATE_EPOCH=946684800 make >/dev/null)
 b=$(sha256sum "$OUT/build2/cwen" | awk '{print $1}')
 

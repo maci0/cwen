@@ -134,17 +134,17 @@ Auditing `maci0/cachelm` exposed five direct cache-hierarchy optimizations for `
 ### 1. DAMP: Mixed-Precision GDN Recurrent State (`CWEN_SREC_DAMP=1`)
 - **Paper:** *DAMP: Dynamic Outlier-Aware Mixed-Precision Quantization for Linear-Attention Recurrent States* ([arXiv:2608.27513v2](https://arxiv.org/html/2608.27513), 2026).
 - **Finding:** Uniform INT8/FP8 quantization of Gated DeltaNet recurrent state `S` degrades reasoning due to recursive error amplification; 12.5% (`K_hi = 16` of `128`) key channels account for ~69% of squared state error.
-- **Implementation (`run.c` `DampHead`, `gdn_head_damp`):** Selects top-16 key-energy rows per head in FP16 (`4,096 B`) and stores the remaining 112 key rows in `Q8_0` (`15,232 B`), total `19,520 B/head` (`42.9 MiB` across all 48 linear layers x 48 heads, **-70.2%** vs 144 MiB FP32).
+- **Implementation (`cwen.c` `DampHead`, `gdn_head_damp`):** Selects top-16 key-energy rows per head in FP16 (`4,096 B`) and stores the remaining 112 key rows in `Q8_0` (`15,232 B`), total `19,520 B/head` (`42.9 MiB` across all 48 linear layers x 48 heads, **-70.2%** vs 144 MiB FP32).
 - **Measured Result:** Full 27B streaming Peak RSS drops to **117.2 MiB (-94.0% vs v0.1.0's 1,969.3 MiB)**; `plain == CWEN_SPEC=1` and `B=4 == B=1` are 100% bit-exact.
 
 ### 2. DeltaS: GDN-State-Drift Guided KV Eviction (`CWEN_KV_BUDGET=N`)
 - **Paper:** *DeltaS: Training-Free KV Cache Eviction for Hybrid Linear-Full Attention via State Drift* (Kwon et al., 2026).
 - **Finding:** Hybrid GDN + Full-Attention architectures already compute `delta[j] = beta_h * (v[j] - g * sk_raw[j])` in every linear layer. Its squared L2 norm `||delta||^2` measures recurrent state surprise with zero proxy queries or attention-matrix materialization.
-- **Implementation (`run.c` `kv_evict_deltas`):** Accumulates `||delta||^2` across GDN layers per token; on hitting `CWEN_KV_BUDGET`, protects `KV_SINK_TOKS=4` sinks + recent window + 4 temporal buckets ranked by DeltaS drift, compacting post-RoPE `Kchunk`/`Vchunk` in-place across all `L_FULL=16` layers (compatible with FP32/FP16/Q8/PQ4).
+- **Implementation (`cwen.c` `kv_evict_deltas`):** Accumulates `||delta||^2` across GDN layers per token; on hitting `CWEN_KV_BUDGET`, protects `KV_SINK_TOKS=4` sinks + recent window + 4 temporal buckets ranked by DeltaS drift, compacting post-RoPE `Kchunk`/`Vchunk` in-place across all `L_FULL=16` layers (compatible with FP32/FP16/Q8/PQ4).
 
 ### 3. Agent-Loop Prefix Resume (`CWEN_PREFIX_CACHE=1`)
 - **Inspiration:** RadixAttention (SGLang) & `openset-llm` prefix checkpointing.
-- **Implementation (`run.c` `server_loop`):** Checkpoints `(Srec, Cstate, Cpos, logits)` at prompt end; consecutive requests matching the cached prefix restore GDN state in O(1) while reusing untouched KV slots `[0..pc_len-1]` and only prefilling new suffix tokens (100% bit-exact).
+- **Implementation (`cwen.c` `server_loop`):** Checkpoints `(Srec, Cstate, Cpos, logits)` at prompt end; consecutive requests matching the cached prefix restore GDN state in O(1) while reusing untouched KV slots `[0..pc_len-1]` and only prefilling new suffix tokens (100% bit-exact).
 
 ### 4. Microarchitectural Finding: `vrcpps`+NR vs `vdivps` on Haswell/Broadwell Xeon
 - Replacing `vdivps` with `_mm256_rcp_ps` + 1 NR step (`rcp256_nr`) + 2x unrolling in `silu_vec`/`silu_mul` measured `-5.8%` / `-7.2%` on this 2-vCPU Haswell/Broadwell Xeon because `vrcpps`+FMA competes on Port 0/1 with `exp256`'s FMA chain, whereas `vdivps` executes on the dedicated divider pipeline in parallel. On AVX-512 Skylake-X/Zen 5 (`vrcp14ps`), throughput is higher; documented here as a hardware-dependent trade-off.

@@ -178,7 +178,7 @@ class Server:
 
     def stderr_text(self, tail: int | None = None) -> str:
         data = self.stderr_bytes() if tail is None else self.stderr_bytes()[-tail:]
-        # explicit decode: run.c stderr can carry non-ASCII path bytes
+        # explicit decode: cwen.c stderr can carry non-ASCII path bytes
         return data.decode("utf-8", errors="replace")
 
     def _fail(self, msg: str) -> str:

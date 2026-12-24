@@ -4,7 +4,7 @@
 
 **Pure-C inference for Qwen3.8-27B on the CPU you already own.**
 
-mmap Q4 GGUF · AVX2/AVX-512 kernels · GatedDeltaNet hybrid · lossless speculative decoding off the model's own MTP head · single-file `run.c`
+mmap Q4 GGUF · AVX2/AVX-512 kernels · GatedDeltaNet hybrid · lossless speculative decoding off the model's own MTP head · single-file `cwen.c`
 
 `make` · `./cwen model.gguf prompt.ids 96 -d 8` · lossless
 
@@ -16,7 +16,7 @@ mmap Q4 GGUF · AVX2/AVX-512 kernels · GatedDeltaNet hybrid · lossless specula
 
 cwen is a from-scratch, dependency-free C engine that mmaps a Q4_0-quantized
 Qwen3.8-27B GGUF and decodes on a desktop CPU (AMD Zen 3+ baseline, AVX-512
-optional). One translation unit (`run.c`) holds the whole stack: GGUF/CWENR
+optional). One translation unit (`cwen.c`) holds the whole stack: GGUF/CWENR
 loaders, quantized GEMV kernels, the qwen3.5 hybrid backbone (GatedDeltaNet +
 periodic full attention), speculative decoding with two swappable drafters,
 and a stdin/stdout frame server for harnesses.
@@ -182,7 +182,7 @@ Interactive website & 3D visual walkthrough: **[maci0.github.io/cwen](https://ma
 
 | Path | Role |
 |---|---|
-| `run.c` | the entire engine |
+| `cwen.c` | the entire engine |
 | `cwen_tune.h` | GA-tuned OpenMP/kernel constants |
 | `Makefile` | build, goldens, benches, lint, fuzz entry points (`make help`) |
 | `tools/` | download, tokenize, goldens, numpy references, packing, sweeps, fuzzing |

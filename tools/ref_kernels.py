@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference dequant + GEMV matching run.c / ggml row layout."""
+"""Reference dequant + GEMV matching cwen.c / ggml row layout."""
 
 from __future__ import annotations
 

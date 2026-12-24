@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Independent e2e reference matching run.c for one token, first N layers.
+Independent e2e reference matching cwen.c for one token, first N layers.
 Writes golden/e2e/{embed,layer00,...,logits}.bin float32 vectors.
 """
 
@@ -220,7 +220,7 @@ def logits_from_x(g, x: np.ndarray) -> np.ndarray:
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="Independent e2e reference matching run.c: writes float32 "
+        description="Independent e2e reference matching cwen.c: writes float32 "
         "residual/logit dumps for compare_e2e*.py."
     )
     ap.add_argument("--model", default="model/Qwen3.8-27B-Q4_0.gguf", help="GGUF model path")
@@ -300,7 +300,7 @@ def main() -> int:
         "generated": generated,
         "all_tokens": all_tokens,
         "layers": nL,
-        "note": "independent numpy ref matching run.c algorithms",
+        "note": "independent numpy ref matching cwen.c algorithms",
     }
     if last_logits is not None:
         top = np.argpartition(-last_logits, 8)[:8]

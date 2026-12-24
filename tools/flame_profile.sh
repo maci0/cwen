@@ -5,7 +5,7 @@ set -euo pipefail
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-[[ -f run.c ]] || { echo "$0: run.c not found under $root" >&2; exit 1; }
+[[ -f cwen.c ]] || { echo "$0: cwen.c not found under $root" >&2; exit 1; }
 
 OUT=outputs/spec/profile
 mkdir -p "$OUT"
@@ -15,7 +15,7 @@ mkdir -p "$OUT"
 gcc -O2 -g -fno-omit-frame-pointer -std=c11 \
     -Wno-unused-function -fopenmp -mavx512f -mavx512bw -mavx512vl \
     -mavx512dq -mavx512vnni -march=native \
-    -DCWEN_AVX512 -o run_prof run.c -lm
+    -DCWEN_AVX512 -o run_prof cwen.c -lm
 
 echo "recording @ 99Hz: DFlash2 workload"
 perf record -F 99 -g --call-graph dwarf -o "$OUT/perf.data" -- \

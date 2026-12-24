@@ -464,7 +464,7 @@
       title: "1. The 27B Hybrid Tower (64 Layers)",
       subtitle: "How a single token climbs 64 floors of neural math and why memory bandwidth sets the speed limit.",
       intuition: "Imagine a 64-story office tower where each floor refines your answer before passing it upstairs. In older LLMs, every floor was an expensive Full Attention room that had to re-read the entire conversation history. Qwen3.8-27B is a hybrid: 3 out of every 4 floors (48 cyan floors) are lightweight GatedDeltaNet rooms with a fixed-size notepad, and only every 4th floor (16 amber floors) does Full Attention. To produce ONE word, the CPU must stream ~14.4 GiB of weights from RAM through its math units, so speed follows the roofline law: tok/s = Memory Bandwidth / Bytes per Token.",
-      runc: "Constants in <code>run.c</code>: <code>L = 64</code>, <code>L_LIN = 48</code>, <code>L_FULL = 16</code> (<code>FULL_INT = 4</code>), hidden width <code>H = 5120</code>, MLP width <code>I = 17408</code>, vocab <code>V = 248320</code>. Each token loops <code>layer = 0..63</code> calling <code>layer_lin(l)</code> or <code>layer_full(l)</code>, then projects through <code>lm_head</code> (<code>248,320 x 5,120</code>).",
+      runc: "Constants in <code>cwen.c</code>: <code>L = 64</code>, <code>L_LIN = 48</code>, <code>L_FULL = 16</code> (<code>FULL_INT = 4</code>), hidden width <code>H = 5120</code>, MLP width <code>I = 17408</code>, vocab <code>V = 248320</code>. Each token loops <code>layer = 0..63</code> calling <code>layer_lin(l)</code> or <code>layer_full(l)</code>, then projects through <code>lm_head</code> (<code>248,320 x 5,120</code>).",
       fast: "Replacing 75% of attention layers with O(1)-state GatedDeltaNet cuts KV cache by 4x before any quantization. Every optimization in cwen attacks one of four roofline levers: cut ALU/dequant overhead, shrink bytes moved, share one weight sweep across more tokens, or skip zero/redundant work.",
       metrics: [
         { k: "Total Layers", v: "48 GDN + 16 Full" },
@@ -2111,10 +2111,10 @@
         '<div class="info-body">' + ch.intuition + '</div>' +
       '</div>';
 
-    /* What Happens in run.c */
+    /* What Happens in cwen.c */
     html +=
       '<div class="info-section">' +
-        '<div class="info-heading runc">What Happens in run.c</div>' +
+        '<div class="info-heading runc">What Happens in cwen.c</div>' +
         '<div class="info-body">' + ch.runc + '</div>' +
       '</div>';
 
