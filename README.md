@@ -51,13 +51,13 @@ heap repacking at load, and every knob failing loudly instead of silently.
 ## Quick start
 
 ```bash
-git clone https://github.com/maci0/cwen && cd cwen
-make setup          # .venv via uv (python tools)
-tools/download.sh   # fetches the Q4_0 GGUF (~15 GiB) into model/
+curl -fsSL https://raw.githubusercontent.com/maci0/cwen/main/install.sh | bash
+```
 
-make                # AVX2 build; add AVX512=1 on Zen 4/5
-.venv/bin/python tools/tok.py "Hello" -o prompt.ids --chat
-./run model/Qwen3.8-27B-Q4_0.gguf prompt.ids 64
+Or from an existing checkout:
+
+```bash
+./install.sh
 ```
 
 ### CWENR v5 weight sidecar
