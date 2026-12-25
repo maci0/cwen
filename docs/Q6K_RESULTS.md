@@ -6,6 +6,33 @@ background load (bkey-remap spins one core; browsers). All A/B numbers are
 interleaved, same-window, arm order flipped per round. Bench phases under
 systemd-run --user --scope -p MemoryMax=20G. Raw logs: .scratch/q6/logs/.*
 
+## 2026-12-24 upstream integration and every-width coverage
+
+The branch integrated current upstream at `cfdb7a8d`. Its tiled dispatch already
+covers B=9..16 as full strips plus a remainder. This follow-up changes the test
+harness rather than adding another decoder:
+
+- `bench_spec` checks every B=9..16 against independent `gemv` calls for native
+  Q6_K and CWENR v5 Q6_KRS, in addition to the existing B=1..8 sweep.
+- The block sweep includes B=9. An optional third `BLOCK_B` argument selects one
+  width, and `-1` skips the block sweep for GEMV-only runs.
+- Q5_KR2 has a separate 2e-4 absolute tolerance for scalar versus vector FP32
+  reduction order. Both ISAs showed the same maximum discrepancy, 0.000183105.
+  Every other layout retains the 1e-4 bound.
+
+Correctness results:
+
+- Native Q6_K: 48/48 independent-GEMV checks passed on AVX-512 and AVX2.
+- CWENR v5 Q6_KRS: 48/48 passed on AVX-512 and AVX2.
+- CWENR v5 with `CWEN_FAST_INT8=1`: 48/48 passed on AVX-512.
+- `make gate`: 5/5 goldens passed and the pinned decode chain was deterministic.
+- Sequential CWENR v5 checks using the `spec_e2e.py` server and corpus: all
+  five cases produced identical plain, d8, and d3 token streams.
+- Focused B=9 block: serial 8989.8 ms, block 3969.6 ms, 2.26x.
+
+The original December 3 implementation and measurements below are preserved as
+the historical record.
+
 ## What was built
 
 1. `dot_q6_K` AVX-512 branch (cwen.c). 16 lanes span exactly one 16-weight

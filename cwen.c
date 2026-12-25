@@ -12280,7 +12280,7 @@ int main(int argc, char **argv) {
   return ok?0:1;
 }
 #elif defined(CWEN_BENCH_SPEC)
-/* usage: bench_spec [MODEL] [ITERS]
+/* usage: bench_spec [MODEL] [ITERS] [BLOCK_B|-1]
    Microbenchmarks for the block-speculation machinery. One PASS line per
    section; exit 0 iff all pass.
      GEMVB <tensor> B=<b>  batched gemv ms/iter + effective weight GB/s,
@@ -12292,12 +12292,13 @@ int main(int argc, char **argv) {
                            vs B serial forwards (the speculation break-even) */
 static void bench_spec_usage(FILE *out) {
   fprintf(out,
-    "usage: bench_spec [MODEL] [ITERS]\n"
+    "usage: bench_spec [MODEL] [ITERS] [BLOCK_B|-1]\n"
     "Microbench gemvb scaling, GDN snapshot rollback, and verify-block cost.\n"
     "\n"
     "Arguments:\n"
     "  MODEL       GGUF model path (default: model/Qwen3.8-27B-Q4_0.gguf)\n"
-    "  ITERS       timed iterations per point, >=1 (default: 2)\n");
+    "  ITERS       timed iterations per point, >=1 (default: 2)\n"
+    "  BLOCK_B     only this block width; 0 means all, -1 skips the block sweep\n");
 }
 static uint32_t bench_lcg(uint32_t *s){ *s=*s*1664525u+1013904223u; return *s>>8; }
 static void bench_fill(float *v,int n,uint32_t *s){
@@ -12315,17 +12316,19 @@ static void bench_prefill(const int *pre,int P){
   }
 }
 int main(int argc,char **argv) {
-  if(argc>3){fprintf(stderr,"bench_spec: too many arguments\n\n");bench_spec_usage(stderr);return 2;}
+  if(argc>4){fprintf(stderr,"bench_spec: too many arguments\n\n");bench_spec_usage(stderr);return 2;}
   /* same contract as ./run: -h/--help wins wherever it appears; any other
      option-shaped argument is a usage error, not a model path */
   for(int i=1;i<argc;i++)
-    if(argv[i][0]=='-'&&argv[i][1]){
+    if(argv[i][0]=='-'&&argv[i][1] && !(i==3 && !strcmp(argv[i],"-1"))){
       if(!strcmp(argv[i],"-h")||!strcmp(argv[i],"--help")){bench_spec_usage(stdout);return 0;}
       fprintf(stderr,"bench_spec: unknown option '%s'\n\n",argv[i]);
       bench_spec_usage(stderr);return 2;
     }
   const char *model=argc>1?argv[1]:"model/Qwen3.8-27B-Q4_0.gguf";
   int iters=argc>2?arg_int_range(argv[2],1,INT_MAX,"bench_spec: ","ITERS"):2;
+  int block_b=argc>3?arg_int_range(argv[3],-1,16,"bench_spec: ","BLOCK_B"):0;
+  if(block_b==1 || block_b < -1){fprintf(stderr,"bench_spec: BLOCK_B must be -1, 0, or 2..16\n");return 1;}
   cwen_omp_init(argc,argv);
   rope_env_init();
   spec_enabled=1; /* alloc_state must map the block scratch + snapshots */
@@ -12336,19 +12339,19 @@ int main(int argc,char **argv) {
                               "blk.0.ffn_down.weight","blk.0.ssm_out.weight",
                               "output.weight"};
   /* every B the bcol kernels serve, including the odd sizes; B=1 is the
-     per-column control. Bs_wide sits past both bcol register budgets
-     (Q4RS_BCOL_MAX/Q6K_BCOL_MAX = 8) and proves the per-column fallback:
-     Q6_K only, the one kernel with a wider dispatch. */
+     per-column control. Bs_wide completes B=9..16 for native Q6_K and
+     CWENR v5 Q6_KRS against independent per-column references. */
   const int Bs[]={1,2,3,4,5,6,7,8};
-  const int Bs_wide[]={9,16};
-  const int block_Bs[]={2,4,8};
+  const int Bs_wide[]={9,10,11,12,13,14,15,16};
+  const int block_Bs[]={2,4,8,9};
   int fails=0;
   /* --- GEMVB scaling + correctness vs B separate gemv calls ---
-     The numerical contract is a stated 1e-4 absolute tolerance, not exact
-     equality: gemvb reduces each row in a different f32 order than B
-     independent gemv calls, so the low mantissa bits move. */
+     The numerical contract is a stated absolute tolerance, not exact equality:
+     gemvb reduces each row in a different f32 order than B independent gemv
+     calls. Q5_KR2 needs 2e-4 because its independent gemv uses the vectorized
+     sy reduction while the per-column path accumulates in scalar order. */
   printf("GEMVB tolerance: max |gemvb(B) - B independent gemv| <= 1e-4 abs"
-         " (reduction order differs per path; not bitwise)\n");
+         " (2e-4 for Q5_KR2 scalar/vector reduction order)\n");
   for(size_t ni=0;ni<sizeof names/sizeof*names;ni++){
     Tensor *t=find_tensor(names[ni]);
     if(!t){fprintf(stderr,"bench_spec: tensor '%s' not found\n",names[ni]);return 1;}
@@ -12361,7 +12364,7 @@ int main(int argc,char **argv) {
     bench_fill(x,K*Bmax,&seed);
     size_t wbytes=row_bytes(t->type,K)*(size_t)M;
     int nB=(int)(sizeof Bs/sizeof*Bs);
-    int nwide=t->type==T_Q6_K?(int)(sizeof Bs_wide/sizeof*Bs_wide):0;
+    int nwide=(t->type==T_Q6_K || t->type==T_Q6_KRS)?(int)(sizeof Bs_wide/sizeof*Bs_wide):0;
     for(int bi=0;bi<nB+nwide;bi++){
       int b=bi<nB?Bs[bi]:Bs_wide[bi-nB];
       memset(Y,0,(size_t)M*b*4); memset(Yr,0,(size_t)M*b*4);
@@ -12369,8 +12372,9 @@ int main(int argc,char **argv) {
       gemvb(t,x,K,Y,M,b);
       float ma=0;
       for(size_t i=0;i<(size_t)M*b;i++){float d=fabsf(Y[i]-Yr[i]);if(d>ma)ma=d;}
-      if(ma>1e-4f){
-        printf("FAIL GEMVB %s B=%d max_abs=%.6g tol_abs=1e-4\n",names[ni],b,(double)ma);
+      float tol=t->type==T_Q5_KR2?2e-4f:1e-4f;
+      if(ma>tol){
+        printf("FAIL GEMVB %s B=%d max_abs=%.6g tol_abs=%.6g\n",names[ni],b,(double)ma,(double)tol);
         fails++; continue;
       }
       double t0=bench_now();
@@ -12410,8 +12414,9 @@ int main(int argc,char **argv) {
        drafts were proposed, so sweep starts at 2. Arms alternate rep-by-rep
        (sequential phases tracked machine drift, not code) and keep min-of-R:
        shared-box preemption inflates means. */
-    for(int bi=0;bi<3;bi++){
+    for(int bi=0;bi<(int)(sizeof block_Bs/sizeof*block_Bs);bi++){
       int b=block_Bs[bi];
+      if(block_b<0 || (block_b>0 && b!=block_b)) continue;
       reset_state(); bench_prefill(pre,P);
       double blkms=1e30,serms=1e30;
       for(int r=0;r<R;r++){
