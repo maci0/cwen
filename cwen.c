@@ -16,7 +16,7 @@
 #include <time.h>
 #include <errno.h>
 #ifndef CWEN_VERSION
-#define CWEN_VERSION "v0.21.0"
+#define CWEN_VERSION "v0.22.0"
 #endif
 #ifndef CWEN_DEFAULT_REPO
 #define CWEN_DEFAULT_REPO "maci0/cwen"
@@ -7557,7 +7557,7 @@ static void touch_span(const void *p, size_t n, size_t stride) {
    CWENR will replace Q4_0 or CWEN_STREAM streams layers on demand). */
 static void *mmap_resident_ex(int fd, size_t len, const char *tag, int warm) {
   int fl=MAP_PRIVATE;
-#ifdef MAP_POPULATE
+#if defined(MAP_POPULATE) && !defined(MADV_POPULATE_READ)
   if(warm) fl|=MAP_POPULATE;
 #endif
   void *p=mmap(NULL,len,PROT_READ,fl,fd,0);
@@ -7566,14 +7566,13 @@ static void *mmap_resident_ex(int fd, size_t len, const char *tag, int warm) {
 #ifdef MADV_HUGEPAGE
     madvise(p,len,MADV_HUGEPAGE);
 #endif
+#if defined(MADV_POPULATE_READ)
+    /* faults + reads every page after MADV_HUGEPAGE so 2 MiB THPs apply on first touch */
+    madvise(p,len,MADV_POPULATE_READ);
+#else
 #ifdef MADV_WILLNEED
     madvise(p,len,MADV_WILLNEED);
 #endif
-#if defined(MADV_POPULATE_READ)
-    /* faults + reads every page: the sweep below would only re-read what is
-       already resident (a second multi-GiB pass at startup) */
-    madvise(p,len,MADV_POPULATE_READ);
-#else
     touch_span(p,len,4096);
 #endif
     fprintf(stderr,"%s: resident %zu MiB in RAM\n",tag,len>>20);
@@ -7649,19 +7648,50 @@ static void madvise_tensor(const Tensor *t, int advice) {
     madvise_range(t->data, row_bytes(t->type,t->ne0)*(size_t)t->ne1, advice);
   }
 }
+static void fadvise_range(const void *p, size_t n, int advice) {
+  if(Rfd<0||!p||n<(256u*1024u)||!ptr_in_map(p,Rmap,Rmap_len)) return;
+  size_t off=(size_t)((const char*)p-(const char*)Rmap);
+  if(n>Rmap_len-off) n=Rmap_len-off;
+  if(n>0) (void)posix_fadvise(Rfd, (off_t)off, (off_t)n, advice);
+}
+static void fadvise_tensor(const Tensor *t, int advice) {
+  if(Rfd<0||!t||!t->data) return;
+  if(t->type==T_Q6_KRS){
+    fadvise_range(t->data, (size_t)t->ne0*(size_t)t->ne1, advice);
+    if(t->scales) fadvise_range(t->scales, (size_t)(t->ne0/QK_K)*sizeof(block_q6_krs_sc)*(size_t)t->ne1, advice);
+  } else if(t->type==T_Q4_0RS){
+    fadvise_range(t->data, q4rs_row_qs(t->ne0)*(size_t)t->ne1, advice);
+    if(t->scales) fadvise_range(t->scales, q4r_nb(t->ne0)*2u*(size_t)t->ne1, advice);
+  } else if(t->type==T_Q4_0RSI){
+    fadvise_range(t->data, q4rsi_row_qs(t->ne0)*(size_t)t->ne1, advice);
+    if(t->scales) fadvise_range(t->scales, q4r_nb(t->ne0)*4u*(size_t)t->ne1, advice);
+  } else {
+    fadvise_range(t->data, row_bytes(t->type,t->ne0)*(size_t)t->ne1, advice);
+  }
+}
 static int g_layer_evict_active; /* 1 while CWENR v5 per-layer coalesced eviction handles Rmap */
+static int g_stream_depth2;      /* 1 when MemAvailable >= 2 GiB: 2-layer posix_fadvise lookahead */
 static inline void stream_evict(const Tensor *t) {
   if(!g_streaming) return;
   if(g_layer_evict_active && t && ptr_in_map(t->data,Rmap,Rmap_len)) return;
   madvise_tensor(t, MADV_DONTNEED);
 }
 static inline void stream_prefetch(const Tensor *t) {
-  if(g_streaming) madvise_tensor(t, MADV_WILLNEED);
+  if(!g_streaming) return;
+  if(g_layer_evict_active && t && ptr_in_map(t->data,Rmap,Rmap_len)) return;
+  madvise_tensor(t, MADV_WILLNEED);
 }
 static inline void stream_layer_begin(int l) {
   if(!g_streaming || Rfd<0 || !Rmap) return;
-  if(l+1<L && LayerR_hi[l+1]>LayerR_lo[l+1])
+  if((!g_stream_depth2 || l==0) && l+1<L && LayerR_hi[l+1]>LayerR_lo[l+1])
     (void)posix_fadvise(Rfd, (off_t)LayerR_lo[l+1], (off_t)(LayerR_hi[l+1]-LayerR_lo[l+1]), POSIX_FADV_WILLNEED);
+  if(g_stream_depth2 && l+2<L && LayerR_hi[l+2]>LayerR_lo[l+2])
+    (void)posix_fadvise(Rfd, (off_t)LayerR_lo[l+2], (off_t)(LayerR_hi[l+2]-LayerR_lo[l+2]), POSIX_FADV_WILLNEED);
+  if(l==L-1 && output.data && ptr_in_map(output.data,Rmap,Rmap_len)){
+    Tensor sub=output;
+    if(sub.ne1>8192) sub.ne1=8192;
+    fadvise_tensor(&sub, POSIX_FADV_WILLNEED);
+  }
   if(LayerR_hi[l]>LayerR_lo[l])
     g_layer_evict_active=1;
 }
@@ -9944,17 +9974,52 @@ static void gemv_lm_head_n(const float *restrict xv, float *restrict yv, int M_l
     gemv(&out_w, xv, yv);
     for(int r=lim;r<V;r++) yv[r]=-INFINITY;
     madvise_tensor(&out_w, MADV_DONTNEED);
+    fadvise_tensor(&out_w, POSIX_FADV_DONTNEED);
     return;
   }
+  int q6k_fast=(out_w.type==T_Q6_KRS && out_w.scales && g_fast_int8 && !g_dynamic_int8 &&
+                (out_w.ne0%QK_K)==0 && (out_w.ne0/QK_K)<=MAX_Q8_K_ACT_BLK);
+  if(q6k_fast) quant_x_q8_K(xv, Q8k_act, out_w.ne0);
   for(int r=0;r<lim;r+=strip){
     int n=lim-r; if(n>strip) n=strip;
+    if(r+strip<lim){
+      int nn=lim-(r+strip); if(nn>strip) nn=strip;
+      Tensor nxt=out_w;
+      nxt.data=(const char*)out_w.data+(size_t)(r+strip)*rb;
+      if(out_w.type==T_Q6_KRS && out_w.scales)
+        nxt.scales=(const block_q6_krs_sc*)out_w.scales+(size_t)(r+strip)*(size_t)(out_w.ne0/QK_K);
+      nxt.ne1=nn;
+      fadvise_tensor(&nxt, POSIX_FADV_WILLNEED);
+    }
     Tensor sub=out_w;
     sub.data=(const char*)out_w.data+(size_t)r*rb;
     if(out_w.type==T_Q6_KRS && out_w.scales)
       sub.scales=(const block_q6_krs_sc*)out_w.scales+(size_t)r*(size_t)(out_w.ne0/QK_K);
     sub.ne1=n;
-    gemv(&sub, xv, yv+r);
+    if(q6k_fast){
+      int K=sub.ne0, nbk=K/QK_K;
+      const uint8_t *qw=(const uint8_t*)sub.data;
+      const block_q6_krs_sc *sw=(const block_q6_krs_sc*)sub.scales;
+      float *yo=yv+r;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+      for(int i=0;i<n;i+=2){
+        if(i+1<n){
+          float r0=0.f, r1=0.f;
+          dot_q6_krs_2row_q8k(qw+(size_t)i*(size_t)K, sw+(size_t)i*(size_t)nbk,
+                              qw+(size_t)(i+1)*(size_t)K, sw+(size_t)(i+1)*(size_t)nbk,
+                              Q8k_act, K, &r0, &r1);
+          yo[i]=r0; yo[i+1]=r1;
+        } else {
+          yo[i]=dot_q6_krs(qw+(size_t)i*(size_t)K, sw+(size_t)i*(size_t)nbk, xv, K);
+        }
+      }
+    } else {
+      gemv(&sub, xv, yv+r);
+    }
     madvise_tensor(&sub, MADV_DONTNEED);
+    fadvise_tensor(&sub, POSIX_FADV_DONTNEED);
   }
   for(int r=lim;r<V;r++) yv[r]=-INFINITY;
 }
@@ -9976,10 +10041,20 @@ static void gemvb_lm_head_n(const float *X, float *Y, int B, int M_lim) {
     gemvb(&out_w, X, H, Y, V, B);
     for(int b=0;b<B;b++) for(int r=lim;r<V;r++) Y[(size_t)b*V+r]=-INFINITY;
     madvise_tensor(&out_w, MADV_DONTNEED);
+    fadvise_tensor(&out_w, POSIX_FADV_DONTNEED);
     return;
   }
   for(int r=0;r<lim;r+=strip){
     int n=lim-r; if(n>strip) n=strip;
+    if(r+strip<lim){
+      int nn=lim-(r+strip); if(nn>strip) nn=strip;
+      Tensor nxt=out_w;
+      nxt.data=(const char*)out_w.data+(size_t)(r+strip)*rb;
+      if(out_w.type==T_Q6_KRS && out_w.scales)
+        nxt.scales=(const block_q6_krs_sc*)out_w.scales+(size_t)(r+strip)*(size_t)(out_w.ne0/QK_K);
+      nxt.ne1=nn;
+      fadvise_tensor(&nxt, POSIX_FADV_WILLNEED);
+    }
     Tensor sub=out_w;
     sub.data=(const char*)out_w.data+(size_t)r*rb;
     if(out_w.type==T_Q6_KRS && out_w.scales)
@@ -9987,6 +10062,7 @@ static void gemvb_lm_head_n(const float *X, float *Y, int B, int M_lim) {
     sub.ne1=n;
     gemvb(&sub, X, H, Y+r, V, B);
     madvise_tensor(&sub, MADV_DONTNEED);
+    fadvise_tensor(&sub, POSIX_FADV_DONTNEED);
   }
   for(int b=0;b<B;b++) for(int r=lim;r<V;r++) Y[(size_t)b*V+r]=-INFINITY;
 }
@@ -10224,11 +10300,13 @@ static void forward_block(const int *toks,int B,int nlogits){
     if(toks[b]<0||toks[b]>=V){ fprintf(stderr,"token id %d out of range [0,%d)\n",toks[b],V); exit(1); }
     embed_token_to(toks[b],BXres+(size_t)b*H);
   }
+  if(g_streaming && Rfd>=0 && LayerR_hi[0]>LayerR_lo[0])
+    (void)posix_fadvise(Rfd, (off_t)LayerR_lo[0], (off_t)(LayerR_hi[0]-LayerR_lo[0]), POSIX_FADV_WILLNEED);
   for(int l=0;l<L;l++){
+    stream_layer_begin(l);
     if(W[l].is_linear) layer_linear_blk(l,B);
     else layer_full_blk(l,B,pbase);
-    if(g_streaming && l+1<L)
-      stream_prefetch(W[l+1].is_linear ? &W[l+1].qkv : &W[l+1].wq);
+    stream_layer_end(l);
     /* DFlash2 tap capture: residual rows after the tap layers */
     if(dflash_on){
       for(int i=0;i<DL_TAPN;i++)
@@ -11157,8 +11235,8 @@ static void load_cwenr(const char *path, const char *src_gguf) {
   memset(LayerR_lo,0,sizeof LayerR_lo); memset(LayerR_hi,0,sizeof LayerR_hi);
   if(Rfd>=0){ close(Rfd); Rfd=-1; }
   if(ver>=5 && g_streaming){
-    madvise(Rmap,Rmap_len,MADV_SEQUENTIAL);
     Rfd=open(path,O_RDONLY);
+    g_stream_depth2=(mem_available_bytes()>=(2ULL<<30));
   }
   int bound=0;
   if(ver==3 || ver==4 || ver==5){
@@ -11215,8 +11293,8 @@ static void load_cwenr(const char *path, const char *src_gguf) {
           fprintf(stderr,"cwenr: OOB %s\n",tens_name(t)); continue;
         }
       }
-      /* Drop GGUF pages: weights live in .cwenr now (avoids duplicate resident DRAM). */
-      freed+=drop_gguf_q4_pages(t,ne0,ne1);
+      /* Drop GGUF pages when resident: in streaming mode GGUF pages were never faulted. */
+      if(!g_streaming) freed+=drop_gguf_q4_pages(t,ne0,ne1);
       t->data=(const char*)Rmap+data_base+qs_off;
       t->scales=scb?(const void*)((const char*)Rmap+data_base+sc_off):NULL;
       t->type=new_type;
