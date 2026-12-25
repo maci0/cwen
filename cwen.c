@@ -16,7 +16,7 @@
 #include <time.h>
 #include <errno.h>
 #ifndef CWEN_VERSION
-#define CWEN_VERSION "v0.25.0"
+#define CWEN_VERSION "v0.26.0"
 #endif
 #ifndef CWEN_DEFAULT_REPO
 #define CWEN_DEFAULT_REPO "maci0/cwen"
@@ -1254,6 +1254,7 @@ static inline __m256 bcast_f32_0(__m128 v) { return _mm256_broadcastss_ps(v); }
 static inline __m256 bcast_f32_1(__m128 v) { return _mm256_broadcastss_ps(_mm_permute_ps(v, 0x55)); }
 static inline __m256 bcast_f32_2(__m128 v) { return _mm256_broadcastss_ps(_mm_permute_ps(v, 0xAA)); }
 static inline __m256 bcast_f32_3(__m128 v) { return _mm256_broadcastss_ps(_mm_permute_ps(v, 0xFF)); }
+static inline __m256 bcast_dup128(__m128 v) { return _mm256_insertf128_ps(_mm256_castps128_ps256(v), v, 1); }
 #endif /* __AVX2__ */
 
 static float CWEN_HOT
@@ -2382,8 +2383,9 @@ static inline __m256i u8_i8_dot32_i32(__m256i u, __m256i q, __m256i ones16) {
 #endif
 }
 static inline __m256i q4_unpack_u8_256(__m128i q128, __m256i m0f) {
-  __m256i q2=_mm256_inserti128_si256(_mm256_castsi128_si256(q128),_mm_srli_epi16(q128,4),1);
-  return _mm256_and_si256(q2,m0f);
+  __m256i q2=_mm256_broadcastsi128_si256(q128);
+  __m256i hi=_mm256_srli_epi16(q2,4);
+  return _mm256_and_si256(_mm256_blend_epi32(q2,hi,0xF0),m0f);
 }
 static inline void quant_q8_0_blk32_avx2(__m256 v0, __m256 v1, __m256 v2, __m256 v3,
                                          block_q8_act *restrict dst) {
@@ -3004,32 +3006,32 @@ dot_q4_0rsi_2mat_2row_q8(const uint8_t *restrict qs0, const uint16_t *restrict s
     {
       const uint8_t *q0=qs0+(size_t)i*32, *q1=qs1+(size_t)i*32;
       __m256i qv=_mm256_loadu_si256((const __m256i*)qx[i].qs);
-      __m128 dmul=_mm_mul_ps(d_i0,_mm_set1_ps(qx[i].d));
+      __m256 dm8=bcast_dup128(_mm_mul_ps(d_i0,_mm_set1_ps(qx[i].d)));
       vbias=_mm_fmadd_ps(d_i0,_mm_set1_ps(qx[i].dsum8),vbias);
       __m256i u;
       u=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)q0),m0f);
-      a0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_broadcastss_ps(dmul),a0);
+      a0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_permute_ps(dm8,0x00),a0);
       u=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(q0+16)),m0f);
-      b0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_broadcastss_ps(_mm_permute_ps(dmul,0x55)),b0);
+      b0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_permute_ps(dm8,0x55),b0);
       u=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)q1),m0f);
-      a1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_broadcastss_ps(_mm_permute_ps(dmul,0xaa)),a1);
+      a1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_permute_ps(dm8,0xaa),a1);
       u=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(q1+16)),m0f);
-      b1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_broadcastss_ps(_mm_permute_ps(dmul,0xff)),b1);
+      b1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_permute_ps(dm8,0xff),b1);
     }
     {
       const uint8_t *q0=qs0+(size_t)(i+1)*32, *q1=qs1+(size_t)(i+1)*32;
       __m256i qv=_mm256_loadu_si256((const __m256i*)qx[i+1].qs);
-      __m128 dmul=_mm_mul_ps(d_i1,_mm_set1_ps(qx[i+1].d));
+      __m256 dm8=bcast_dup128(_mm_mul_ps(d_i1,_mm_set1_ps(qx[i+1].d)));
       vbias=_mm_fmadd_ps(d_i1,_mm_set1_ps(qx[i+1].dsum8),vbias);
       __m256i u;
       u=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)q0),m0f);
-      a0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_broadcastss_ps(dmul),a0);
+      a0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_permute_ps(dm8,0x00),a0);
       u=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(q0+16)),m0f);
-      b0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_broadcastss_ps(_mm_permute_ps(dmul,0x55)),b0);
+      b0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_permute_ps(dm8,0x55),b0);
       u=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)q1),m0f);
-      a1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_broadcastss_ps(_mm_permute_ps(dmul,0xaa)),a1);
+      a1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_permute_ps(dm8,0xaa),a1);
       u=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(q1+16)),m0f);
-      b1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_broadcastss_ps(_mm_permute_ps(dmul,0xff)),b1);
+      b1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u,qv,ones16)),_mm256_permute_ps(dm8,0xff),b1);
     }
   }
   for(;i<nb;i++){
@@ -3730,34 +3732,34 @@ dot_q4_0r4_4row_q8(const block_q4_0r4 *restrict w,
         bits&=bits-1;
         const uint8_t *qb=w[b].qs;
         __m128 d4=f16x4_to_f32x4(w[b].d);
-        __m128 dy4=_mm_mul_ps(d4,_mm_set1_ps(qx[b].d));
+        __m256 dy8=bcast_dup128(_mm_mul_ps(d4,_mm_set1_ps(qx[b].d)));
         sb=_mm_fmadd_ps(d4,_mm_set1_ps(qx[b].dsum8),sb);
         __m256i yv=_mm256_loadu_si256((const __m256i*)qx[b].qs);
         __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+ 0)),m4);
         __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+16)),m4);
         __m256i u2=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+32)),m4);
         __m256i u3=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+48)),m4);
-        acc0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),bcast_f32_0(dy4),acc0);
-        acc1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),bcast_f32_1(dy4),acc1);
-        acc2=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),bcast_f32_2(dy4),acc2);
-        acc3=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),bcast_f32_3(dy4),acc3);
+        acc0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),_mm256_permute_ps(dy8,0x00),acc0);
+        acc1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),_mm256_permute_ps(dy8,0x55),acc1);
+        acc2=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),_mm256_permute_ps(dy8,0xAA),acc2);
+        acc3=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),_mm256_permute_ps(dy8,0xFF),acc3);
       }
     }
   } else {
     for(int b=0;b<nb;b++){
       const uint8_t *qb=w[b].qs;
       __m128 d4=f16x4_to_f32x4(w[b].d);
-      __m128 dy4=_mm_mul_ps(d4,_mm_set1_ps(qx[b].d));
+      __m256 dy8=bcast_dup128(_mm_mul_ps(d4,_mm_set1_ps(qx[b].d)));
       sb=_mm_fmadd_ps(d4,_mm_set1_ps(qx[b].dsum8),sb);
       __m256i yv=_mm256_loadu_si256((const __m256i*)qx[b].qs);
       __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+ 0)),m4);
       __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+16)),m4);
       __m256i u2=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+32)),m4);
       __m256i u3=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+48)),m4);
-      acc0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),bcast_f32_0(dy4),acc0);
-      acc1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),bcast_f32_1(dy4),acc1);
-      acc2=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),bcast_f32_2(dy4),acc2);
-      acc3=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),bcast_f32_3(dy4),acc3);
+      acc0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),_mm256_permute_ps(dy8,0x00),acc0);
+      acc1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),_mm256_permute_ps(dy8,0x55),acc1);
+      acc2=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),_mm256_permute_ps(dy8,0xAA),acc2);
+      acc3=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),_mm256_permute_ps(dy8,0xFF),acc3);
     }
   }
   float sba[4]; _mm_storeu_ps(sba,sb);
@@ -3932,17 +3934,17 @@ dot_q4_1r4_4row_q8(const block_q4_1r4 *restrict w,
         const uint8_t *qb=w[b].qs;
         __m256 dm8=_mm256_cvtph_ps(_mm_loadu_si128((const __m128i*)w[b].dm));
         __m128 dmlo=_mm256_castps256_ps128(dm8), dmhi=_mm256_extractf128_ps(dm8,1);
-        __m128 dy4=_mm_mul_ps(_mm_shuffle_ps(dmlo,dmhi,0x88),_mm_set1_ps(qx[b].d));
+        __m256 dy8=bcast_dup128(_mm_mul_ps(_mm_shuffle_ps(dmlo,dmhi,0x88),_mm_set1_ps(qx[b].d)));
         mb=_mm_fmadd_ps(_mm_shuffle_ps(dmlo,dmhi,0xDD),_mm_set1_ps(qx[b].sum_y),mb);
         __m256i yv=_mm256_loadu_si256((const __m256i*)qx[b].qs);
         __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+ 0)),m4);
         __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+16)),m4);
         __m256i u2=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+32)),m4);
         __m256i u3=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+48)),m4);
-        acc0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),bcast_f32_0(dy4),acc0);
-        acc1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),bcast_f32_1(dy4),acc1);
-        acc2=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),bcast_f32_2(dy4),acc2);
-        acc3=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),bcast_f32_3(dy4),acc3);
+        acc0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),_mm256_permute_ps(dy8,0x00),acc0);
+        acc1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),_mm256_permute_ps(dy8,0x55),acc1);
+        acc2=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),_mm256_permute_ps(dy8,0xAA),acc2);
+        acc3=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),_mm256_permute_ps(dy8,0xFF),acc3);
       }
     }
   } else {
@@ -3950,17 +3952,17 @@ dot_q4_1r4_4row_q8(const block_q4_1r4 *restrict w,
       const uint8_t *qb=w[b].qs;
       __m256 dm8=_mm256_cvtph_ps(_mm_loadu_si128((const __m128i*)w[b].dm));
       __m128 dmlo=_mm256_castps256_ps128(dm8), dmhi=_mm256_extractf128_ps(dm8,1);
-      __m128 dy4=_mm_mul_ps(_mm_shuffle_ps(dmlo,dmhi,0x88),_mm_set1_ps(qx[b].d));
+      __m256 dy8=bcast_dup128(_mm_mul_ps(_mm_shuffle_ps(dmlo,dmhi,0x88),_mm_set1_ps(qx[b].d)));
       mb=_mm_fmadd_ps(_mm_shuffle_ps(dmlo,dmhi,0xDD),_mm_set1_ps(qx[b].sum_y),mb);
       __m256i yv=_mm256_loadu_si256((const __m256i*)qx[b].qs);
       __m256i u0=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+ 0)),m4);
       __m256i u1=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+16)),m4);
       __m256i u2=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+32)),m4);
       __m256i u3=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+48)),m4);
-      acc0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),bcast_f32_0(dy4),acc0);
-      acc1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),bcast_f32_1(dy4),acc1);
-      acc2=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),bcast_f32_2(dy4),acc2);
-      acc3=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),bcast_f32_3(dy4),acc3);
+      acc0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),_mm256_permute_ps(dy8,0x00),acc0);
+      acc1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),_mm256_permute_ps(dy8,0x55),acc1);
+      acc2=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),_mm256_permute_ps(dy8,0xAA),acc2);
+      acc3=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),_mm256_permute_ps(dy8,0xFF),acc3);
     }
   }
   float mba[4]; _mm_storeu_ps(mba,mb);
@@ -4092,12 +4094,12 @@ dot_q8_0r4_4row_q8(const block_q8_0r4 *restrict w,
   const __m256i ones=_mm256_set1_epi16(1);
   for(int b=0;b<nb;b++){
     const int8_t *qb=w[b].qs;
-    __m128 dy4=_mm_mul_ps(f16x4_to_f32x4(w[b].d),_mm_set1_ps(qx[b].d));
+    __m256 dy8=bcast_dup128(_mm_mul_ps(f16x4_to_f32x4(w[b].d),_mm_set1_ps(qx[b].d)));
     __m256i yv=_mm256_loadu_si256((const __m256i*)qx[b].qs);
-    acc0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(i8_i8_dot32_i32(_mm256_loadu_si256((const __m256i*)(qb+ 0)),yv,ones)),bcast_f32_0(dy4),acc0);
-    acc1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(i8_i8_dot32_i32(_mm256_loadu_si256((const __m256i*)(qb+32)),yv,ones)),bcast_f32_1(dy4),acc1);
-    acc2=_mm256_fmadd_ps(_mm256_cvtepi32_ps(i8_i8_dot32_i32(_mm256_loadu_si256((const __m256i*)(qb+64)),yv,ones)),bcast_f32_2(dy4),acc2);
-    acc3=_mm256_fmadd_ps(_mm256_cvtepi32_ps(i8_i8_dot32_i32(_mm256_loadu_si256((const __m256i*)(qb+96)),yv,ones)),bcast_f32_3(dy4),acc3);
+    acc0=_mm256_fmadd_ps(_mm256_cvtepi32_ps(i8_i8_dot32_i32(_mm256_loadu_si256((const __m256i*)(qb+ 0)),yv,ones)),_mm256_permute_ps(dy8,0x00),acc0);
+    acc1=_mm256_fmadd_ps(_mm256_cvtepi32_ps(i8_i8_dot32_i32(_mm256_loadu_si256((const __m256i*)(qb+32)),yv,ones)),_mm256_permute_ps(dy8,0x55),acc1);
+    acc2=_mm256_fmadd_ps(_mm256_cvtepi32_ps(i8_i8_dot32_i32(_mm256_loadu_si256((const __m256i*)(qb+64)),yv,ones)),_mm256_permute_ps(dy8,0xAA),acc2);
+    acc3=_mm256_fmadd_ps(_mm256_cvtepi32_ps(i8_i8_dot32_i32(_mm256_loadu_si256((const __m256i*)(qb+96)),yv,ones)),_mm256_permute_ps(dy8,0xFF),acc3);
   }
   *o0=hsum256(acc0); *o1=hsum256(acc1); *o2=hsum256(acc2); *o3=hsum256(acc3);
 #else
@@ -5252,13 +5254,13 @@ dot_q4_0r4_4row_bcol_q8(const block_q4_0r4 *restrict w, const block_q8_act *rest
     __m256i u3=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+48)),m4);
     for(int b=0;b<bn;b++){
       const block_q8_act *q=&QX[(size_t)b*nb+k];
-      __m128 dy4=_mm_mul_ps(d4,_mm_set1_ps(q->d));
+      __m256 dy8=bcast_dup128(_mm_mul_ps(d4,_mm_set1_ps(q->d)));
       sb[b]=_mm_fmadd_ps(d4,_mm_set1_ps(q->dsum8),sb[b]);
       __m256i yv=_mm256_loadu_si256((const __m256i*)q->qs);
-      acc0[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),bcast_f32_0(dy4),acc0[b]);
-      acc1[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),bcast_f32_1(dy4),acc1[b]);
-      acc2[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),bcast_f32_2(dy4),acc2[b]);
-      acc3[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),bcast_f32_3(dy4),acc3[b]);
+      acc0[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),_mm256_permute_ps(dy8,0x00),acc0[b]);
+      acc1[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),_mm256_permute_ps(dy8,0x55),acc1[b]);
+      acc2[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),_mm256_permute_ps(dy8,0xAA),acc2[b]);
+      acc3[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),_mm256_permute_ps(dy8,0xFF),acc3[b]);
     }
   }
   for(int b=0;b<bn;b++){
@@ -5295,13 +5297,13 @@ dot_q4_1r4_4row_bcol_q8(const block_q4_1r4 *restrict w, const block_q8_act *rest
     __m256i u3=q4_unpack_u8_256(_mm_loadu_si128((const __m128i*)(qb+48)),m4);
     for(int b=0;b<bn;b++){
       const block_q8_act *q=&QX[(size_t)b*nb+k];
-      __m128 dy4=_mm_mul_ps(d4,_mm_set1_ps(q->d));
+      __m256 dy8=bcast_dup128(_mm_mul_ps(d4,_mm_set1_ps(q->d)));
       mb[b]=_mm_fmadd_ps(m4v,_mm_set1_ps(q->sum_y),mb[b]);
       __m256i yv=_mm256_loadu_si256((const __m256i*)q->qs);
-      acc0[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),bcast_f32_0(dy4),acc0[b]);
-      acc1[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),bcast_f32_1(dy4),acc1[b]);
-      acc2[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),bcast_f32_2(dy4),acc2[b]);
-      acc3[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),bcast_f32_3(dy4),acc3[b]);
+      acc0[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u0,yv,ones)),_mm256_permute_ps(dy8,0x00),acc0[b]);
+      acc1[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u1,yv,ones)),_mm256_permute_ps(dy8,0x55),acc1[b]);
+      acc2[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u2,yv,ones)),_mm256_permute_ps(dy8,0xAA),acc2[b]);
+      acc3[b]=_mm256_fmadd_ps(_mm256_cvtepi32_ps(u8_i8_dot32_i32(u3,yv,ones)),_mm256_permute_ps(dy8,0xFF),acc3[b]);
     }
   }
   for(int b=0;b<bn;b++){
