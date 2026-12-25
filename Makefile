@@ -79,7 +79,7 @@ help:
 	@echo "  make bench-q4_gemv build the gemv bench alone"
 	@echo "  ./bench_q4_gemv MODEL golden/DIR ITERS   single-kernel check"
 	@echo "  make bench-spec   build the block-speculation microbench"
-	@echo "  ./bench_spec MODEL ITERS   gemvb/snapshot/block-sweep numbers"
+	@echo "  ./bench_spec MODEL ITERS [BLOCK_B|-1]  gemvb/snapshot/block sweep; -1 skips block"
 	@echo "  make verify-e2e       4-layer residual compare C vs numpy ref"
 	@echo "  make verify-e2e-full  full-stack compare (slow: builds both dumps)"
 	@echo "  make e2e-full-c       C-side dump only (golden/e2e_full_c); used to re-pin the decode gate"
