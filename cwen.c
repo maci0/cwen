@@ -16,7 +16,7 @@
 #include <time.h>
 #include <errno.h>
 #ifndef CWEN_VERSION
-#define CWEN_VERSION "v0.23.0"
+#define CWEN_VERSION "v0.24.0"
 #endif
 #ifndef CWEN_DEFAULT_REPO
 #define CWEN_DEFAULT_REPO "maci0/cwen"
@@ -2384,6 +2384,36 @@ static inline __m256i u8_i8_dot32_i32(__m256i u, __m256i q, __m256i ones16) {
 static inline __m256i q4_unpack_u8_256(__m128i q128, __m256i m0f) {
   __m256i q2=_mm256_inserti128_si256(_mm256_castsi128_si256(q128),_mm_srli_epi16(q128,4),1);
   return _mm256_and_si256(q2,m0f);
+}
+static inline void quant_q8_0_blk32_avx2(__m256 v0, __m256 v1, __m256 v2, __m256 v3,
+                                         block_q8_act *restrict dst) {
+  const __m256 sign=_mm256_set1_ps(-0.0f);
+  __m256 a0=_mm256_max_ps(_mm256_andnot_ps(sign,v0),_mm256_andnot_ps(sign,v1));
+  __m256 a1=_mm256_max_ps(_mm256_andnot_ps(sign,v2),_mm256_andnot_ps(sign,v3));
+  __m256 am=_mm256_max_ps(a0,a1);
+  __m128 m4=_mm_max_ps(_mm256_castps256_ps128(am),_mm256_extractf128_ps(am,1));
+  m4=_mm_max_ps(m4,_mm_movehl_ps(m4,m4));
+  m4=_mm_max_ss(m4,_mm_shuffle_ps(m4,m4,1));
+  float amax=_mm_cvtss_f32(m4);
+  if(amax<=0.0f){
+    _mm256_storeu_si256((__m256i*)dst->qs,_mm256_setzero_si256());
+    dst->d=0.0f; dst->sum_y=0.0f; dst->dsum8=0.0f;
+    return;
+  }
+  float d=amax*(1.0f/127.0f);
+  __m256 vid=_mm256_set1_ps(127.0f/amax);
+  __m256i i0=_mm256_cvtps_epi32(_mm256_mul_ps(v0,vid));
+  __m256i i1=_mm256_cvtps_epi32(_mm256_mul_ps(v1,vid));
+  __m256i i2=_mm256_cvtps_epi32(_mm256_mul_ps(v2,vid));
+  __m256i i3=_mm256_cvtps_epi32(_mm256_mul_ps(v3,vid));
+  __m256i p0=_mm256_permute4x64_epi64(_mm256_packs_epi32(i0,i1),0xD8);
+  __m256i p1=_mm256_permute4x64_epi64(_mm256_packs_epi32(i2,i3),0xD8);
+  __m256i b32=_mm256_permute4x64_epi64(_mm256_packs_epi16(p0,p1),0xD8);
+  _mm256_storeu_si256((__m256i*)dst->qs,b32);
+  int32_t s32=hsum256_epi32(_mm256_add_epi32(_mm256_add_epi32(i0,i1),_mm256_add_epi32(i2,i3)));
+  dst->d=d;
+  dst->sum_y=hsum256(_mm256_add_ps(_mm256_add_ps(v0,v1),_mm256_add_ps(v2,v3)));
+  dst->dsum8=-8.0f*d*(float)s32;
 }
 #endif
 
@@ -8117,9 +8147,19 @@ static inline void damp_init_head(DampHead *dh, const float *k) {
   dh->inited=1;
 }
 static inline float vec_norm2_128(const float *a) {
+#if defined(__AVX2__)
+  __m256 s0=_mm256_setzero_ps(), s1=_mm256_setzero_ps();
+  for(int j=0;j<LSD;j+=16){
+    __m256 v0=_mm256_loadu_ps(a+j), v1=_mm256_loadu_ps(a+j+8);
+    s0=_mm256_fmadd_ps(v0,v0,s0);
+    s1=_mm256_fmadd_ps(v1,v1,s1);
+  }
+  return hsum256(_mm256_add_ps(s0,s1));
+#else
   float s=0.f;
   for(int j=0;j<LSD;j++) s+=a[j]*a[j];
   return s;
+#endif
 }
 static inline void gdn_head_damp(DampHead *dh, const float *q, const float *k,
                                  const float *v, const float *wn, const float *z,
@@ -8621,22 +8661,24 @@ static inline void conv1d_update(int layer, float *qkv_mixed) {
    Keep separate logical steps; no gemv2 API (see AGENTS.md). */
 static inline void
 mlp_down_omp(const Tensor *Wd, int Md, int Kd, int wd_nblk_q4,
-             int wd_fast, int wd_fast_k, int wd_use_sy, float *sy_buf, int pfd) {
-  if(wd_use_sy){
+             int wd_fast, int wd_fast_k, int wd_use_sy, float *sy_buf, int pfd, int hb_prepared) {
+  if(!hb_prepared){
+    if(wd_use_sy){
 #ifdef _OPENMP
 #pragma omp single
 #endif
-    compute_sy_buf(hb,sy_buf,wd_nblk_q4);
-  } else if(wd_fast){
+      compute_sy_buf(hb,sy_buf,wd_nblk_q4);
+    } else if(wd_fast){
 #ifdef _OPENMP
 #pragma omp single
 #endif
-    quant_x_q8_0(hb,Q8act,Kd);
-  } else if(wd_fast_k){
+      quant_x_q8_0(hb,Q8act,Kd);
+    } else if(wd_fast_k){
 #ifdef _OPENMP
 #pragma omp single
 #endif
-    quant_x_q8_K(hb,Q8k_act,Kd);
+      quant_x_q8_K(hb,Q8k_act,Kd);
+    }
   }
   if(Wd->type==T_Q4_1R4){
     int nbd=(int)q4r_nb(Kd), ng=Md/4;
@@ -8813,8 +8855,7 @@ static void mlp(int layer) {
   int wd_nblk_q4=Kd/QK4, wd_nblk_k=Kd/QK_K;
   int wd_fast=(g_fast_int8 && wd_nblk_q4<=MAX_Q8_ACT_BLK &&
                (Wd->type==T_Q4_0RS || Wd->type==T_Q4_0 || Wd->type==T_Q4_0R4 ||
-                Wd->type==T_Q4_1 || Wd->type==T_Q4_1R4 ||
-                Wd->type==T_Q5_K || Wd->type==T_Q6_K));
+                Wd->type==T_Q4_1 || Wd->type==T_Q4_1R4));
   int wd_fast_k=(g_fast_int8 && (Kd%QK_K)==0 && wd_nblk_k<=MAX_Q8_K_ACT_BLK &&
                  (Wd->type==T_Q4_KR2 || Wd->type==T_Q4_K ||
                   (Wd->type==T_Q5_KR2 && !g_dynamic_int8)));
@@ -8827,6 +8868,18 @@ static void mlp(int layer) {
     size_t rsc=il?((size_t)nb*2):(size_t)nb;
     const uint8_t *qg=(const uint8_t*)Wg->data, *qu=il?NULL:(const uint8_t*)Wu->data;
     const uint16_t *sg=(const uint16_t*)Wg->scales, *su=il?NULL:(const uint16_t*)Wu->scales;
+    int need_evict_gu=(g_streaming && !(Rfd>=0 && LayerR_hi[layer]>LayerR_lo[layer]));
+    block_q8_act qx_xb[256] __attribute__((aligned(64)));
+#if defined(__AVX2__) && !defined(CWEN_AVX512)
+    int fuse_prep=((M&31)==0 && M==Kd && ((wd_fast && g_act_sparse_thresh==0.0f && nb<=256) || wd_use_sy));
+    if(fuse_prep && wd_fast){
+      if(qx){ memcpy(qx_xb, qx, (size_t)nb*sizeof(block_q8_act)); qx=qx_xb; }
+      Q8act_sparse=0;
+    }
+#else
+    (void)qx_xb;
+    int fuse_prep=0;
+#endif
 #ifdef _OPENMP
 #pragma omp parallel
 #endif
@@ -8871,6 +8924,51 @@ static void mlp(int layer) {
           for(int k=0;k<lim;k++) hb[i+k]=silu_one(gbuf[k])*ubuf[k];
       }
 #elif defined(__AVX2__)
+      if(fuse_prep){
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for(int i=0;i<M;i+=32){
+          __m256 hv[4];
+          for(int g4=0;g4<4;g4++){
+            int base=i+g4*8;
+            float gbuf[8] __attribute__((aligned(32))), ubuf[8] __attribute__((aligned(32)));
+            if(qx && il){
+              for(int k=0;k<8;k+=2){
+                int r=base+k;
+                if(r+pfd+1<M){ cwen_pf_w(qg+(size_t)(r+pfd)*rqs); cwen_pf_w(qg+(size_t)(r+pfd+1)*rqs); }
+                dot_q4_0rsi_2mat_2row_q8(qg+(size_t)r*rqs, sg+(size_t)r*rsc,
+                                         qg+(size_t)(r+1)*rqs, sg+(size_t)(r+1)*rsc,
+                                         qx, nb, gbuf+k, ubuf+k, gbuf+k+1, ubuf+k+1);
+              }
+            } else {
+              for(int k=0;k<8;k++){
+                int r=base+k;
+                if(r+pfd<M){
+                  cwen_pf_w(qg+(size_t)(r+pfd)*rqs);
+                  if(!il) cwen_pf_w(qu+(size_t)(r+pfd)*rqs);
+                }
+                if(qx){
+                  dot_q4_0rs_2row_q8(qg+(size_t)r*rqs, sg+(size_t)r*rsc,
+                                     qu+(size_t)r*rqs, su+(size_t)r*rsc, qx, nb, gbuf+k, ubuf+k);
+                } else {
+                  if(il) dot_q4_0rsi_2mat(qg+(size_t)r*rqs, sg+(size_t)r*rsc, xb, K, gbuf+k, ubuf+k);
+                  else   dot_q4_0rs_2mat(qg+(size_t)r*rqs, sg+(size_t)r*rsc,
+                                         qu+(size_t)r*rqs, su+(size_t)r*rsc, xb, K, gbuf+k, ubuf+k);
+                }
+              }
+            }
+            hv[g4]=_mm256_mul_ps(silu256(_mm256_load_ps(gbuf)),_mm256_load_ps(ubuf));
+          }
+          if(wd_fast){
+            quant_q8_0_blk32_avx2(hv[0],hv[1],hv[2],hv[3],&Q8act[i>>5]);
+          } else {
+            _mm256_storeu_ps(hb+i+0,hv[0]); _mm256_storeu_ps(hb+i+8,hv[1]);
+            _mm256_storeu_ps(hb+i+16,hv[2]); _mm256_storeu_ps(hb+i+24,hv[3]);
+            sy_buf[i>>5]=hsum256(_mm256_add_ps(_mm256_add_ps(hv[0],hv[1]),_mm256_add_ps(hv[2],hv[3])));
+          }
+        }
+      } else {
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
@@ -8909,6 +9007,7 @@ static void mlp(int layer) {
         else
           for(int k=0;k<lim;k++) hb[i+k]=silu_one(gbuf[k])*ubuf[k];
       }
+      }
 #else
 #ifdef _OPENMP
 #pragma omp for schedule(static)
@@ -8927,15 +9026,15 @@ static void mlp(int layer) {
         hb[i]=silu_one(gv)*uv;
       }
 #endif
-      if(g_streaming){
+      if(need_evict_gu){
 #ifdef _OPENMP
 #pragma omp single
 #endif
         { stream_evict(Wg); if(!il) stream_evict(Wu); }
       }
-      mlp_down_omp(Wd, Md, Kd, wd_nblk_q4, wd_fast, wd_fast_k, wd_use_sy, sy_buf, pfd);
+      mlp_down_omp(Wd, Md, Kd, wd_nblk_q4, wd_fast, wd_fast_k, wd_use_sy, sy_buf, pfd, fuse_prep);
     }
-    if(g_streaming) stream_evict(Wd);
+    if(need_evict_gu) stream_evict(Wd);
     return;
   }
   int q4_pair=(qx!=NULL && Wg->type==T_Q4_0 && Wu->type==T_Q4_0 && Wg->ne0==Wu->ne0);
@@ -9117,7 +9216,7 @@ static void mlp(int layer) {
 #endif
       { stream_evict(Wg); stream_evict(Wu); }
     }
-    mlp_down_omp(Wd, Md, Kd, wd_nblk_q4, wd_fast, wd_fast_k, wd_use_sy, sy_buf, pfd);
+    mlp_down_omp(Wd, Md, Kd, wd_nblk_q4, wd_fast, wd_fast_k, wd_use_sy, sy_buf, pfd, 0);
   }
   if(g_streaming) stream_evict(Wd);
 #endif
@@ -10003,13 +10102,12 @@ static void layer_full(int layer) {
     stream_evict(&W[layer].wv); stream_evict(&W[layer].attn_norm);
     stream_prefetch(&W[layer].wo);
   }
-  for(int h=0;h<NH;h++) {
-    memcpy(qh+h*HD, qfull_g+h*HD*2, HD*sizeof(float));
-    memcpy(gateq+h*HD, qfull_g+h*HD*2+HD, HD*sizeof(float));
-  }
   const float *qn=(const float*)W[layer].q_norm.data;
   const float *kn=(const float*)W[layer].k_norm.data;
-  for(int h=0;h<NH;h++) rmsnorm(qh+h*HD, qh+h*HD, qn, HD);
+  for(int h=0;h<NH;h++) {
+    rmsnorm(qh+h*HD, qfull_g+h*HD*2, qn, HD);
+    memcpy(gateq+h*HD, qfull_g+h*HD*2+HD, HD*sizeof(float));
+  }
   for(int h=0;h<NKV;h++) rmsnorm(kh+h*HD, kh+h*HD, kn, HD);
   rope_apply(qh, NH, pos_n);
   rope_apply(kh, NKV, pos_n);
@@ -10435,10 +10533,12 @@ static void layer_full_blk(int layer,int B,int pbase) {
     rmsnorm(Bxbn+(size_t)b*H,BXres+(size_t)b*H,(const float*)W[layer].attn_norm.data,H);
   stream_evict(&W[layer].attn_norm);
   gemvb(&W[layer].wq,Bxbn,H,Bqfull,Qo*2,B); stream_evict(&W[layer].wq);
+  const float *qn=(const float*)W[layer].q_norm.data;
+  const float *kn=(const float*)W[layer].k_norm.data;
   for(int b=0;b<B;b++)
     for(int h=0;h<NH;h++){
-      memcpy(Bqh+(size_t)b*Qo+h*HD,       Bqfull+(size_t)b*Qo*2+h*HD*2,     HD*sizeof(float));
-      memcpy(Bgateq+(size_t)b*Qo+h*HD,    Bqfull+(size_t)b*Qo*2+h*HD*2+HD, HD*sizeof(float));
+      rmsnorm(Bqh+(size_t)b*Qo+h*HD, Bqfull+(size_t)b*Qo*2+h*HD*2, qn, HD);
+      memcpy(Bgateq+(size_t)b*Qo+h*HD, Bqfull+(size_t)b*Qo*2+h*HD*2+HD, HD*sizeof(float));
     }
   if(dual_mat_ok(&W[layer].wk,&W[layer].wv))
     gemvb_dual_same_shape(&W[layer].wk,&W[layer].wv,Bxbn,H,Bkh,Ko,Bvh,Ko,B);
@@ -10448,12 +10548,9 @@ static void layer_full_blk(int layer,int B,int pbase) {
   }
   stream_evict(&W[layer].wk); stream_evict(&W[layer].wv);
   stream_prefetch(&W[layer].wo);
-  const float *qn=(const float*)W[layer].q_norm.data;
-  const float *kn=(const float*)W[layer].k_norm.data;
   for(int b=0;b<B;b++){
     float *qs=Bqh+(size_t)b*Qo,*ks=Bkh+(size_t)b*Ko;
     int pos=pbase+b;
-    for(int h=0;h<NH;h++) rmsnorm(qs+h*HD,qs+h*HD,qn,HD);
     for(int h=0;h<NKV;h++) rmsnorm(ks+h*HD,ks+h*HD,kn,HD);
     rope_apply(qs,NH,pos);
     rope_apply(ks,NKV,pos);
@@ -13321,9 +13418,11 @@ static void layer_full_batch(int layer, int B, const int *positions) {
     rmsnorm(Bxbn+(size_t)s*H,BXres+(size_t)s*H,(const float*)W[layer].attn_norm.data,H);
   stream_evict(&W[layer].attn_norm);
   gemvb(&W[layer].wq,Bxbn,H,Bqfull,(int)(Qo*2),B); stream_evict(&W[layer].wq);
+  const float *qn=(const float*)W[layer].q_norm.data;
+  const float *kn=(const float*)W[layer].k_norm.data;
   for(int s=0;s<B;s++)
     for(int h=0;h<NH;h++){
-      memcpy(Bqh+(size_t)s*Qo+h*HD,    Bqfull+(size_t)s*Qo*2+h*HD*2,    HD*sizeof(float));
+      rmsnorm(Bqh+(size_t)s*Qo+h*HD, Bqfull+(size_t)s*Qo*2+h*HD*2, qn, HD);
       memcpy(Bgateq+(size_t)s*Qo+h*HD, Bqfull+(size_t)s*Qo*2+h*HD*2+HD, HD*sizeof(float));
     }
   if(dual_mat_ok(&W[layer].wk,&W[layer].wv))
@@ -13334,12 +13433,9 @@ static void layer_full_batch(int layer, int B, const int *positions) {
   }
   stream_evict(&W[layer].wk); stream_evict(&W[layer].wv);
   stream_prefetch(&W[layer].wo);
-  const float *qn=(const float*)W[layer].q_norm.data;
-  const float *kn=(const float*)W[layer].k_norm.data;
   for(int s=0;s<B;s++){
     float *qs=Bqh+(size_t)s*Qo, *ks=Bkh+(size_t)s*Ko;
     int pos=positions[s];
-    for(int h=0;h<NH;h++) rmsnorm(qs+h*HD,qs+h*HD,qn,HD);
     for(int h=0;h<NKV;h++) rmsnorm(ks+h*HD,ks+h*HD,kn,HD);
     rope_apply(qs,NH,pos);
     rope_apply(ks,NKV,pos);
