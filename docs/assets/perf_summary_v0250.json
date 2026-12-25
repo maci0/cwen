@@ -1,0 +1,40 @@
+{
+  "version": "v0.25.0",
+  "commit": "746eb37",
+  "hardware": {
+    "cpu": "2-vCPU Intel Xeon @ 2.30 GHz (AVX2+FMA+F16C)",
+    "ram_gib": 7.8,
+    "os": "Ubuntu 24.04 Linux 6.18.65 x86_64",
+    "compiler": "gcc -O3 -std=c11 -fopenmp -mavx2 -mfma -mf16c -flto"
+  },
+  "model": {
+    "name": "Qwen3.8-27B-Q4_0",
+    "gguf_gib": 15.0,
+    "cwenr_v5_gib": 15.17,
+    "repacked_tensors": 410
+  },
+  "real_27b_streaming_b8_progression": [
+    {"version": "v0.17.0", "wall_s": 43.54, "agg_tok_s": 0.367, "sys_s": 14.76, "majflt": 3489, "rss_mib": 519.0},
+    {"version": "v0.18.0", "wall_s": 33.76, "agg_tok_s": 0.474, "sys_s": 3.03, "majflt": 855, "rss_mib": 540.0},
+    {"version": "v0.25.0", "wall_s": 32.76, "agg_tok_s": 0.572, "sys_s": 3.85, "majflt": 995, "rss_mib": 641.6}
+  ],
+  "real_27b_kernel_speedups": [
+    {"kernel": "output.weight Q6_KRS B=1 INT8", "before_ms": 75.09, "after_ms": 68.17, "before_ver": "v0.21.0", "after_ver": "v0.25.0", "speedup": 1.10},
+    {"kernel": "ssm_out Q5_KR2 B=1 INT8", "before_ms": 1.521, "after_ms": 1.440, "before_ver": "v0.21.0", "after_ver": "v0.25.0", "speedup": 1.06},
+    {"kernel": "mlp(0) fused INT8", "before_ms": 11.25, "after_ms": 10.80, "before_ver": "v0.23.0", "after_ver": "v0.25.0", "speedup": 1.04},
+    {"kernel": "ssm_out Q5_KR2 B=8 INT8", "before_ms": 9.35, "after_ms": 6.95, "before_ver": "v0.24.0", "after_ver": "v0.25.0", "speedup": 1.35},
+    {"kernel": "output.weight Q6_KRS B=8 INT8", "before_ms": 250.99, "after_ms": 198.30, "before_ver": "v0.24.0", "after_ver": "v0.25.0", "speedup": 1.27},
+    {"kernel": "ssm_out Q5_KR2 B=4 FP32 gemvb", "before_ms": 137.50, "after_ms": 17.32, "before_ver": "v0.22.0", "after_ver": "v0.25.0", "speedup": 7.94}
+  ],
+  "roofline_ceiling_b8_int8_gfs": {
+    "theoretical_2core_avx2_peak_gfs": 112.0,
+    "output_q6_krs_b8_gfs": 102.6,
+    "attn_qkv_q4_0r4_b8_gfs": 95.7,
+    "ffn_down_q4_1r4_b8_gfs": 95.5,
+    "ssm_out_q5_kr2_b8_gfs": 72.4
+  },
+  "rejected_experiments": [
+    {"experiment": "gdn_head_damp Pass B.2 register-fused Q8_0 update", "baseline_ms": 32.44, "candidate_ms": 35.37, "delta_pct": 9.0, "reason": "AVX2 16-YMM register pressure spilled s0..s3 vs L1d tmp_row"},
+    {"experiment": "2-col split on dot_q4_0r4/1r4_4row_bcol_q8", "baseline_ms": 15.46, "candidate_ms": 18.88, "delta_pct": 22.1, "reason": "4x nibble/scale unpack cost exceeded L1d acc[8] spill cost on K=17408 ffn_down"}
+  ]
+}

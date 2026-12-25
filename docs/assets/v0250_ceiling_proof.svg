@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 480" font-family="ui-sans-serif,system-ui,sans-serif">
+<rect width="960" height="480" fill="#0d1117" rx="10"/>
+<text x="30" y="36" fill="#e6edf3" font-size="18" font-weight="700">cwen v0.25.0: Real-27B Speedups &amp; 2-vCPU AVX2 Roofline Ceiling</text>
+<text x="30" y="56" fill="#8b949e" font-size="12">Qwen3.8-27B-Q4_0 (15.17 GiB CWENR v5) | 2-vCPU Xeon @ 2.30 GHz AVX2+FMA+F16C | 7.8 GiB RAM</text>
+<text x="30" y="90" fill="#58a6ff" font-size="14" font-weight="600">A. Batched B=8 INT8 Roofline (GF/s vs ~112 GF/s 2-Core AVX2 Peak)</text>
+<text x="30" y="125" fill="#c9d1d9" font-size="12">output.weight (Q6_KRS)</text>
+<rect x="210" y="108" width="220" height="22" fill="#21262d" rx="4"/>
+<rect x="210" y="108" width="201.5" height="22" fill="#3fb950" rx="4"/>
+<text x="419.5" y="124" fill="#e6edf3" font-size="12" font-weight="600">102.6 GF/s (92%)</text>
+<text x="30" y="161" fill="#c9d1d9" font-size="12">attn_qkv (Q4_0R4)</text>
+<rect x="210" y="144" width="220" height="22" fill="#21262d" rx="4"/>
+<rect x="210" y="144" width="188.0" height="22" fill="#58a6ff" rx="4"/>
+<text x="406.0" y="160" fill="#e6edf3" font-size="12" font-weight="600">95.7 GF/s (85%)</text>
+<text x="30" y="197" fill="#c9d1d9" font-size="12">ffn_down (Q4_1R4)</text>
+<rect x="210" y="180" width="220" height="22" fill="#21262d" rx="4"/>
+<rect x="210" y="180" width="187.6" height="22" fill="#a371f7" rx="4"/>
+<text x="405.6" y="196" fill="#e6edf3" font-size="12" font-weight="600">95.5 GF/s (85%)</text>
+<text x="30" y="233" fill="#c9d1d9" font-size="12">ssm_out (Q5_KR2)</text>
+<rect x="210" y="216" width="220" height="22" fill="#21262d" rx="4"/>
+<rect x="210" y="216" width="142.2" height="22" fill="#d29922" rx="4"/>
+<text x="360.2" y="232" fill="#e6edf3" font-size="12" font-weight="600">72.4 GF/s (65%)</text>
+<line x1="430" y1="102" x2="430" y2="254" stroke="#f85149" stroke-dasharray="4,3" stroke-width="1.5"/>
+<text x="428" y="268" fill="#f85149" font-size="11" text-anchor="end">~112 GF/s AVX2 INT8 peak</text>
+<text x="540" y="90" fill="#58a6ff" font-size="14" font-weight="600">B. Real-27B B=8 Streaming (tok/s agg)</text>
+<text x="540" y="128" fill="#c9d1d9" font-size="12">v0.17.0</text>
+<rect x="605" y="112" width="135.5" height="24" fill="#388bfd" rx="4"/>
+<text x="748.5" y="128" fill="#e6edf3" font-size="12" font-weight="600">0.367 tok/s</text>
+<text x="605" y="149" fill="#8b949e" font-size="10">wall=43.54s  sys=14.76s  majflt=3489</text>
+<text x="540" y="174" fill="#c9d1d9" font-size="12">v0.18.0</text>
+<rect x="605" y="158" width="175.0" height="24" fill="#388bfd" rx="4"/>
+<text x="788.0" y="174" fill="#e6edf3" font-size="12" font-weight="600">0.474 tok/s</text>
+<text x="605" y="195" fill="#8b949e" font-size="10">wall=33.76s  sys=3.03s  majflt=855</text>
+<text x="540" y="220" fill="#c9d1d9" font-size="12">v0.25.0</text>
+<rect x="605" y="204" width="211.2" height="24" fill="#3fb950" rx="4"/>
+<text x="824.2" y="220" fill="#e6edf3" font-size="12" font-weight="600">0.572 tok/s</text>
+<text x="605" y="241" fill="#8b949e" font-size="10">wall=32.76s  sys=3.85s  majflt=995</text>
+<text x="30" y="305" fill="#58a6ff" font-size="14" font-weight="600">C. v0.22.0 -&gt; v0.25.0 Real-27B Kernel Speedups (Bit-Exact)</text>
+<text x="30" y="330" fill="#e6edf3" font-size="12" font-weight="600">output.weight Q6_KRS B=1 INT8</text>
+<text x="30" y="346" fill="#8b949e" font-size="11">v0.21.0: 75.09 ms  -&gt;  v0.25.0: 68.17 ms  (1.10x)</text>
+<text x="30" y="374" fill="#e6edf3" font-size="12" font-weight="600">ssm_out Q5_KR2 B=1 INT8</text>
+<text x="30" y="390" fill="#8b949e" font-size="11">v0.21.0: 1.521 ms  -&gt;  v0.25.0: 1.44 ms  (1.06x)</text>
+<text x="30" y="418" fill="#e6edf3" font-size="12" font-weight="600">mlp(0) fused INT8</text>
+<text x="30" y="434" fill="#8b949e" font-size="11">v0.23.0: 11.25 ms  -&gt;  v0.25.0: 10.8 ms  (1.04x)</text>
+<text x="500" y="330" fill="#e6edf3" font-size="12" font-weight="600">ssm_out Q5_KR2 B=8 INT8</text>
+<text x="500" y="346" fill="#8b949e" font-size="11">v0.24.0: 9.35 ms  -&gt;  v0.25.0: 6.95 ms  (1.35x)</text>
+<text x="500" y="374" fill="#e6edf3" font-size="12" font-weight="600">output.weight Q6_KRS B=8 INT8</text>
+<text x="500" y="390" fill="#8b949e" font-size="11">v0.24.0: 250.99 ms  -&gt;  v0.25.0: 198.3 ms  (1.27x)</text>
+<text x="500" y="418" fill="#e6edf3" font-size="12" font-weight="600">ssm_out Q5_KR2 B=4 FP32 gemvb</text>
+<text x="500" y="434" fill="#8b949e" font-size="11">v0.22.0: 137.5 ms  -&gt;  v0.25.0: 17.32 ms  (7.94x)</text>
+</svg>
