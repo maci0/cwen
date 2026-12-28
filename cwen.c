@@ -12328,7 +12328,7 @@ int main(int argc,char **argv) {
   const char *model=argc>1?argv[1]:"model/Qwen3.8-27B-Q4_0.gguf";
   int iters=argc>2?arg_int_range(argv[2],1,INT_MAX,"bench_spec: ","ITERS"):2;
   int block_b=argc>3?arg_int_range(argv[3],-1,16,"bench_spec: ","BLOCK_B"):0;
-  if(block_b==1 || block_b < -1){fprintf(stderr,"bench_spec: BLOCK_B must be -1, 0, or 2..16\n");return 1;}
+  if(block_b==1){fprintf(stderr,"bench_spec: BLOCK_B must be -1, 0, or 2..16\n");return 1;}
   cwen_omp_init(argc,argv);
   rope_env_init();
   spec_enabled=1; /* alloc_state must map the block scratch + snapshots */
@@ -12403,7 +12403,7 @@ int main(int argc,char **argv) {
      well below MAX_SEQ, so both arms see the same growing-context regime.
      No baseline subtraction: under machine load it produced noise larger
      than the signal. */
-  {
+  if(block_b>=0){
     uint32_t s=0x5eed1234u;
     enum { P=32 };
     int pre[P+SPEC_BMAX];
@@ -12414,9 +12414,9 @@ int main(int argc,char **argv) {
        drafts were proposed, so sweep starts at 2. Arms alternate rep-by-rep
        (sequential phases tracked machine drift, not code) and keep min-of-R:
        shared-box preemption inflates means. */
-    for(int bi=0;bi<(int)(sizeof block_Bs/sizeof*block_Bs);bi++){
-      int b=block_Bs[bi];
-      if(block_b<0 || (block_b>0 && b!=block_b)) continue;
+    int block_count=block_b>0?1:(int)(sizeof block_Bs/sizeof*block_Bs);
+    for(int bi=0;bi<block_count;bi++){
+      int b=block_b>0?block_b:block_Bs[bi];
       reset_state(); bench_prefill(pre,P);
       double blkms=1e30,serms=1e30;
       for(int r=0;r<R;r++){
