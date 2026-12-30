@@ -428,6 +428,9 @@ static float Nkh[NKV*HD]    __attribute__((aligned(64)));
 static float Nvh[NKV*HD]    __attribute__((aligned(64)));
 static float Nffg[I]        __attribute__((aligned(64)));
 static float Nffu[I]        __attribute__((aligned(64)));
+/* Verified-commit block rows, allocated only for MTP. Row strides 2*H, H,
+   and NKV*HD are all 64-byte multiples, preserving activation alignment. */
+static float *NBcat, *NBh, *NBxw, *NBln, *NBkh, *NBvh;
 static int mtp_hpos=-1;
 static float *DTapSer, *DTapBlk;   /* tap captures: serial / per-block-row */
 static float *Dctx;                /* single committed context temp row [H] */
@@ -11134,6 +11137,39 @@ static void mtp_step(int token_id,int pos,const float *h_target,float *out_h){
   rmsnorm(out_h,Nresid,(const float*)NW.shared_head_norm.data,H);
 }
 
+/* Verified positions need the nextn K/V slot, but none of the nextn output.
+   Keep the live prefix in the same order as mtp_step; recursive drafts still
+   use the full step above. */
+static void mtp_commit_step(int token_id,int pos,const float *h_target){
+  embed_token_to(token_id,Nemb);
+  rmsnorm(Ncat,  Nemb,    (const float*)NW.enorm.data,H);
+  rmsnorm(Ncat+H,h_target,(const float*)NW.hnorm.data,H);
+  gemv(&NW.eh_proj,Ncat,Nxw);
+  rmsnorm(Nln,Nxw,(const float*)NW.attn_norm.data,H);
+  {
+    const Tensor *Wk=&NW.wk, *Wv=&NW.wv;
+    int Mk=Wk->ne1;
+    if(dual_mat_ok(Wk,Wv)){
+      gemv_dual_same_shape(Wk,Wv,Nln,Nkh,Nvh);
+    } else if(!gemv_use_omp(Mk,Wk->ne0)){
+      for(int i=0;i<Mk;i++){ Nkh[i]=gemv_row(Wk,Nln,i); Nvh[i]=gemv_row(Wv,Nln,i); }
+    } else {
+      int pfd=CWEN_PREFETCH>0?CWEN_PREFETCH:4;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+      for(int i=0;i<Mk;i++){
+        gemv_pf_row(Wk,i,pfd,Mk); gemv_pf_row(Wv,i,pfd,Mk);
+        Nkh[i]=gemv_row(Wk,Nln,i); Nvh[i]=gemv_row(Wv,Nln,i);
+      }
+    }
+  }
+  for(int h=0;h<NKV;h++) rmsnorm(Nkh+(size_t)h*HD,Nkh+(size_t)h*HD,(const float*)NW.k_norm.data,HD);
+  rope_apply(Nkh,NKV,pos);
+  memcpy(NKc+(size_t)pos*NKV*HD,Nkh,NKV*HD*sizeof(float));
+  memcpy(NVc+(size_t)pos*NKV*HD,Nvh,NKV*HD*sizeof(float));
+}
+
 /* Where a drafted cycle's time actually goes, under CWEN_SPEC_DEBUG=1: the
    nextn layer is ~2% of a target sweep but the shared lm_head it needs per
    proposal is ~7%, so the head, not the layer, sets the draft budget. */
@@ -11144,29 +11180,70 @@ static double mtp_now(void){
   return (double)t.tv_sec+1e-9*(double)t.tv_nsec;
 }
 
-/* Fold the token the target just scored at `pos` into the nextn stream, then
-   park that position's final normed hidden for the next slot. Called once per
-   committed position, in order; x_pre is the target's residual stream before
-   output_norm. */
+/* Serial verified commit: fold the token the target just scored at `pos` into
+   the nextn stream, then park that position's final normed hidden for the next
+   slot. x_pre is the target's residual stream before output_norm. */
 static void mtp_commit(int pos,int token,const float *x_pre){
   if(!mtp_use) return;
   /* pos 0 has no predecessor hidden and no attendable slot (the stream starts
      at 1): stepping it would softmax an empty window. It only parks h_0. */
   if(pos>=1&&mtp_hpos==pos-1){
-    float oh[H] __attribute__((aligned(64)));
     double t0=mtp_now();
-    mtp_step(token,pos,NHprev,oh);
+    mtp_commit_step(token,pos,NHprev);
     mtp_t_commit+=mtp_now()-t0;
   }
   rmsnorm(NHprev,x_pre,(const float*)output_norm.data,H);
   mtp_hpos=pos;
 }
 
+/* Commit B contiguous verified positions starting at pos. x_pre contains B
+   target residual rows with stride xs floats. Entry NHprev is h_(pos-1); all
+   of it is consumed before the final target hidden replaces it. */
+static void mtp_commit_block(int pos,const int *tokens,const float *x_pre,int xs,int B){
+  if(!mtp_use||B==0) return;
+  assert(B>0&&B<=g_blk_bmax&&pos>=1&&pos+B<=g_ctx);
+  if(B==1){ mtp_commit(pos,tokens[0],x_pre); return; }
+  if(mtp_hpos!=pos-1){
+    for(int b=0;b<B;b++) mtp_commit(pos+b,tokens[b],x_pre+(size_t)b*xs);
+    return;
+  }
+  const int Ko=NKV*HD;
+  for(int b=0;b<B;b++)
+    rmsnorm(NBh+(size_t)b*H,x_pre+(size_t)b*xs,(const float*)output_norm.data,H);
+  double t0=mtp_now();
+  for(int b=0;b<B;b++){
+    float *cat=NBcat+(size_t)b*2*H;
+    const float *prev=b?NBh+(size_t)(b-1)*H:NHprev;
+    embed_token_to(tokens[b],Nemb);
+    rmsnorm(cat,  Nemb,(const float*)NW.enorm.data,H);
+    rmsnorm(cat+H,prev,(const float*)NW.hnorm.data,H);
+  }
+  gemvb(&NW.eh_proj,NBcat,2*H,NBxw,H,B);
+  for(int b=0;b<B;b++)
+    rmsnorm(NBln+(size_t)b*H,NBxw+(size_t)b*H,(const float*)NW.attn_norm.data,H);
+  if(dual_mat_ok(&NW.wk,&NW.wv)){
+    gemvb_dual_same_shape(&NW.wk,&NW.wv,NBln,H,NBkh,Ko,NBvh,Ko,B);
+  }else{
+    gemvb(&NW.wk,NBln,H,NBkh,Ko,B);
+    gemvb(&NW.wv,NBln,H,NBvh,Ko,B);
+  }
+  for(int b=0;b<B;b++){
+    float *k=NBkh+(size_t)b*Ko;
+    for(int h=0;h<NKV;h++) rmsnorm(k+(size_t)h*HD,k+(size_t)h*HD,(const float*)NW.k_norm.data,HD);
+    rope_apply(k,NKV,pos+b);
+    memcpy(NKc+(size_t)(pos+b)*Ko,k,Ko*sizeof(float));
+    memcpy(NVc+(size_t)(pos+b)*Ko,NBvh+(size_t)b*Ko,Ko*sizeof(float));
+  }
+  mtp_t_commit+=mtp_now()-t0;
+  memcpy(NHprev,NBh+(size_t)(B-1)*H,H*sizeof(float));
+  mtp_hpos=pos+B-1;
+}
+
 /* Autoregressive drafting: slot pos_n+1 takes the pending token against the
    parked hidden, and every further slot recurses on the nextn layer's own
    output (the single-block MTP head has no deeper hidden to feed it). Slots
-   past pos_n are speculative and get rewritten by mtp_commit as tokens land,
-   the same invariant the target's full-attn KV relies on. */
+   past pos_n are speculative and get rewritten by the commit paths as tokens
+   land, the same invariant the target's full-attn KV relies on. */
 static int mtp_draft(int pend,int *out,int max_d){
   float hprev[H] __attribute__((aligned(64))), oh[H] __attribute__((aligned(64)));
   if(!mtp_use||mtp_hpos!=pos_n||max_d<=0) return 0;
@@ -12076,6 +12153,17 @@ static void alloc_state(void) {
   size_t arena_f=2u*B*I;
   B_arena=aligned_alloc(64,ALIGN64(arena_f*sizeof(float)));
   if(!BXres||!Bxbn||!Bxb2||!B_arena){fprintf(stderr,"oom\n");exit(1);}
+  if(mtp_use){
+    NBcat=aligned_alloc(64,ALIGN64(2u*B*H*sizeof(float)));
+    NBh  =aligned_alloc(64,ALIGN64(B*H*sizeof(float)));
+    NBxw =aligned_alloc(64,ALIGN64(B*H*sizeof(float)));
+    NBln =aligned_alloc(64,ALIGN64(B*H*sizeof(float)));
+    NBkh =aligned_alloc(64,ALIGN64(B*Ko*sizeof(float)));
+    NBvh =aligned_alloc(64,ALIGN64(B*Ko*sizeof(float)));
+    if(!NBcat||!NBh||!NBxw||!NBln||!NBkh||!NBvh){
+      fprintf(stderr,"oom (nextn commit block)\n");exit(1);
+    }
+  }
   /* Phase A (mlp_blk / df_layer): Bhb + Bhb2 */
   Bhb =B_arena;
   Bhb2=B_arena+B*I;
@@ -12210,6 +12298,9 @@ static void free_state(void) {
   free(Rope_sin); Rope_sin=NULL;
   free(Rope_done); Rope_done=NULL;
   free(NKc); NKc=NULL; free(NVc); NVc=NULL;
+  free(NBcat); NBcat=NULL; free(NBh); NBh=NULL;
+  free(NBxw); NBxw=NULL; free(NBln); NBln=NULL;
+  free(NBkh); NBkh=NULL; free(NBvh); NBvh=NULL;
   free(BXres); BXres=NULL; free(Bxbn); Bxbn=NULL; free(Bxb2); Bxb2=NULL;
   free(B_arena); B_arena=NULL;
   free(Blogits); Blogits=NULL;
@@ -13213,8 +13304,7 @@ static void prefill_forward(const int *tokens,int n_tok){
     if(dflash_on)
       for(int b=0;b<B;b++)
         dflash_commit(pos_n-B+1+b,DTapBlk+(size_t)b*DL_TAPN*H);
-    for(int b=0;b<B;b++)
-      mtp_commit(pos_n-B+1+b,tokens[i+b],BXres+(size_t)b*H);
+    mtp_commit_block(pos_n-B+1,tokens+i,BXres,H,B);
     if(i+B==n_tok){
       /* lm_head once, into the global the argmax reads (skipped in-block) */
       rmsnorm(xb,BXres+(size_t)(B-1)*H,(const float*)output_norm.data,H);
@@ -13369,18 +13459,15 @@ static int generate_tokens_spec(const int *tokens,int n_tok,int n_gen,
         snap_load();
         pos_n-=(E-k);
         gdn_replay_prefix(k+1);
-        for(int b=0;b<=k;b++){
-          if(dflash_on)
+        if(dflash_on)
+          for(int b=0;b<=k;b++)
             dflash_commit(pos_n-k+b,DTapBlk+(size_t)b*DL_TAPN*H);
-          mtp_commit(pos_n-k+b,blk[b],BXres+(size_t)b*H);
-        }
+        mtp_commit_block(pos_n-k,blk,BXres,H,k+1);
       }else{
-        /* every block row became context: commit row by row */
-        for(int b=0;b<B;b++){
-          if(dflash_on)
+        if(dflash_on)
+          for(int b=0;b<B;b++)
             dflash_commit(pos_n-B+1+b,DTapBlk+(size_t)b*DL_TAPN*H);
-          mtp_commit(pos_n-B+1+b,blk[b],BXres+(size_t)b*H);
-        }
+        mtp_commit_block(pos_n-B+1,blk,BXres,H,B);
       }
     }
     /* confirmed: accepted drafts are real context too; record them so hist
@@ -13392,6 +13479,7 @@ static int generate_tokens_spec(const int *tokens,int n_tok,int n_gen,
        drafts and the fresh bonus */
     for(int i=0;i<k&&g<n_gen;i++){ emit(blk[i+1],g,emit_ud); g++; n++; }
     if(g>=n_gen) break;
+    if(pos_n+1>=g_ctx) break;       /* the bonus would occupy the next slot */
     emit(ustar,g,emit_ud); g++; n++;
     if(k==E) streak=0; else if(++streak>=3) { streak=0; cool=Scfg_cooldown; }
   }
