@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-19",
+  "mode": "dflash2",
+  "claim_scope": "Local single-machine DFlash2 result on the fixed seven-workload corpus",
+  "machine": {"cpu": "Ryzen 9 8940HX", "threads": 16, "memory_gib": 30},
+  "provenance": {
+    "old_commit": "429ba178194761676edbacbb866d5981d34f7293",
+    "old_source_patch_sha256": "4f961db9160e2559c6f994de7aff735bc1cb6787ea19fbc3f8324437e6d80866",
+    "old_binary_sha256": "21f0f2e589d05c9dd30242ff8c9756a23a67dd19594d7d2a3c63d51e0b008fbe",
+    "new_commit": "128e831700553c47ab99e9648f4f53fd6053f35d",
+    "new_binary_sha256": "c3ddec80cfa4a2e686fcf7fbc1bf9ce289ade763a0143857f74adda024df4168"
+  },
+  "admission": {"minimum_sustained_w": 87.90, "triad_gb_s": 350.8, "clocks_event_reasons": ["0x0000000000000400"], "browser_monitor_clear": true, "postflight_clear": true},
+  "configuration": {"generated_tokens": 64, "repetitions": 3, "threads": 16, "workloads": ["repeat", "strawberry", "code", "count", "prose", "long-repeat", "long-code"]},
+  "token_comparisons": {"total": 21, "identical": 21},
+  "claim": {"metric": "median paired whole-corpus frame-wall reduction", "minimum_reduction_pct": 10.0, "actual_median_reduction_pct": 2.596899132362221, "met": false},
+  "paired_total_reduction_pct": [4.86401020829588, 2.596899132362221, 2.4171022210949875],
+  "median_paired_total_reduction_pct": 2.596899132362221,
+  "per_workload": {
+    "repeat": {"old_raw_wall_s": [115.25180032599746, 110.33705090600051, 118.11496398199961], "new_raw_wall_s": [108.86469188600313, 104.92157135800153, 113.91375248599797], "old_median_s": 115.25180032599746, "new_median_s": 108.86469188600313, "median_reduction_pct": 5.541873030987777},
+    "strawberry": {"old_raw_wall_s": [52.72264621499926, 56.31235289400138, 59.5888275890029], "new_raw_wall_s": [46.89647370199964, 45.340377720000106, 50.10880256500241], "old_median_s": 56.31235289400138, "new_median_s": 46.89647370199964, "median_reduction_pct": 16.720805841172297},
+    "code": {"old_raw_wall_s": [67.52283375700063, 69.7787086779972, 73.47317854800349], "new_raw_wall_s": [57.281433295996976, 58.38277304800067, 60.63256995199481], "old_median_s": 69.7787086779972, "new_median_s": 58.38277304800067, "median_reduction_pct": 16.331537005914708},
+    "count": {"old_raw_wall_s": [82.26575538899851, 79.11290738000389, 81.95523622899782], "new_raw_wall_s": [71.24309286000062, 76.91974102099994, 75.94772907699371], "old_median_s": 81.95523622899782, "new_median_s": 75.94772907699371, "median_reduction_pct": 7.330229804009158},
+    "prose": {"old_raw_wall_s": [72.07047052100097, 75.60307573599857, 78.7498945970001], "new_raw_wall_s": [65.80807505600023, 65.32282755999768, 74.7043658420007], "old_median_s": 75.60307573599857, "new_median_s": 65.80807505600023, "median_reduction_pct": 12.95582300672779},
+    "long-repeat": {"old_raw_wall_s": [266.18136731699997, 276.19659945799503, 281.42854872799944], "new_raw_wall_s": [259.1859729869975, 288.73397389800084, 280.5884988409962], "old_median_s": 276.19659945799503, "new_median_s": 280.5884988409962, "median_reduction_pct": -1.5901352122436545},
+    "long-code": {"old_raw_wall_s": [560.9583498049979, 558.9738981539995, 563.9140202150011], "new_raw_wall_s": [548.4997817279982, 554.8471755699975, 570.9405457050016], "old_median_s": 560.9583498049979, "new_median_s": 554.8471755699975, "median_reduction_pct": 1.0894167520859166}
+  },
+  "acceptance": {
+    "identical_across_all_six_runs": true,
+    "per_workload": {
+      "repeat": {"avg_kept": 2.27, "cycles": 31, "drafted": 15, "full_accept": 6, "short": 9},
+      "strawberry": {"avg_kept": 3.25, "cycles": 16, "drafted": 16, "full_accept": 15, "short": 1},
+      "code": {"avg_kept": 7.00, "cycles": 8, "drafted": 8, "full_accept": 8, "short": 0},
+      "count": {"avg_kept": 6.11, "cycles": 9, "drafted": 9, "full_accept": 8, "short": 1},
+      "prose": {"avg_kept": 1.86, "cycles": 22, "drafted": 22, "full_accept": 15, "short": 7},
+      "long-repeat": {"avg_kept": 1.23, "cycles": 38, "drafted": 22, "full_accept": 9, "short": 13},
+      "long-code": {"avg_kept": 7.00, "cycles": 8, "drafted": 8, "full_accept": 8, "short": 0}
+    }
+  },
+  "load_s_range": [0.8512009520018182, 0.9014357260020915],
+  "resident_memory_kib_range": [18363704, 18363804],
+  "local_raw_sha256": "0abccbe5a3dbf5456432778823000be4085cc23c25c3272c2d3f593ed7b81e20"
+}

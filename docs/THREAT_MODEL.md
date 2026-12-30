@@ -38,7 +38,7 @@ anything internet-facing.
 
 | Asset | Location | Impact if compromised |
 |-------|----------|----------------------|
-| Host process integrity | `./run` process running with user privileges | Loader memory corruption = arbitrary code execution under the invoking user |
+| Host process integrity | `./cwen` process running with user privileges | Loader memory corruption = arbitrary code execution under the invoking user |
 | Target weights (~15 GiB GGUF + CWENR sidecar) | `model/Qwen3.8-27B-Q4_0.gguf`, sibling `.cwenr` | Public open weights: confidentiality low; integrity high (poisoned weights silently alter every output) |
 | Drafter weights (.spec container) | `model/dflash2.spec`, producer tools/pack_dflash.py | Integrity affects speed only, not outputs: every draft is verified against target argmax before emission (cwen.c:4654-4661, contract 4572-4584); a hostile drafter can degrade throughput, not corrupt results |
 | N-gram persistence file (NGC2) | path from `CWEN_NGRAM_CACHE`, format cwen.c:4367-4370 | Same bound as the drafter: planted continuations are proposals, always verified (cwen.c:4654-4661); worst case is throughput skew and a poisoned file that round-trips across runs |
@@ -282,7 +282,7 @@ silently shrinking it (tools/bench_toks.py:25-38; reused by tools/spec_check.py:
 | Deadline-bounded reply reads + continuous stderr drain in reference client | hung engine wedging the client / blocking mid-frame on pipe fill | tools/spec_e2e.py:88-130 |
 | SHA-256 content pin on downloaded target weights | substituted/poisoned downloads | tools/download.sh:15,31-36,53-58 |
 | Hash-checked Python dependency lock (direct + transitive) | poisoned tool deps | Makefile:97-115 |
-| Reproducible-build gate (byte-identical ./run across path/locale/TZ/SOURCE_DATE_EPOCH), enforced in CI too | build-environment tamper / nondeterministic artifacts | tools/check_reproducible.sh, Makefile:232-235, .github/workflows/ci.yml |
+| Reproducible-build gate (byte-identical ./cwen across path/locale/TZ/SOURCE_DATE_EPOCH), enforced in CI too | build-environment tamper / nondeterministic artifacts | tools/check_reproducible.sh, Makefile:232-235, .github/workflows/ci.yml |
 | CI actions pinned by commit SHA | action-supply-chain substitution | .github/workflows/ci.yml (checkout, setup-uv steps) |
 
 Claims made elsewhere were checked: DESIGN.md "Security & operability"

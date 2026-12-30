@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Greedy-lossless check for CWEN_SPEC block speculation.
 
-Runs ./run twice on repetitive prompts, with and without CWEN_SPEC=1, and
+Runs ./cwen twice on repetitive prompts, with and without CWEN_SPEC=1, and
 requires identical token streams (greedy verification is lossless by
 construction, so any divergence is a bug). Also prints decode tok/s for both
 modes as a quick A/B.

@@ -107,10 +107,11 @@ class Server:
         label: str,
         env_extra: dict[str, str],
         timeout: float = 900.0,
+        env_base: dict[str, str] | None = None,
     ):
         self.label = label
         self.timeout = timeout
-        env = dict(os.environ)
+        env = dict(os.environ) if env_base is None else dict(env_base)
         env["CWEN_SERVER"] = "1"
         env.update(env_extra)
         self.proc = subprocess.Popen(

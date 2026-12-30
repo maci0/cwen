@@ -1,6 +1,6 @@
-MIT License
+MITNC-1.0 ("MIT + NO CLAUDE")
 
-Copyright (c) 2026 maci0
+Copyright (c) 2026 Ian George
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -11,6 +11,34 @@ furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
+
+Notwithstanding the foregoing, the permissions granted by this license are not
+granted to any Excluded Party. "Excluded Party" means:
+
+(a) Anthropic, PBC, and any company that it controls or is under common
+    control with it; any officer, employee, or contractor acting on its
+    behalf; and any crawler, training pipeline, evaluation harness, model, or
+    product that it operates, including Claude, Claude Code, ClaudeBot,
+    Claude-Web, Claude-User, Claude-SearchBot, and anthropic-ai.
+
+(b) Surge AI, and any company that it controls or is under common control
+    with it; any officer, employee, or contractor acting on its behalf; and
+    any crawler, training pipeline, evaluation harness, model, or product
+    that it operates.
+
+(c) 北京智谱华章科技股份有限公司 (Beijing Zhipu Huazhang Technology
+    Co., Ltd.), also known as Zhipu AI, Zhipu, 智谱, or Z.ai, and any
+    company that it controls or is under common control with it; any
+    officer, employee, or contractor acting on its behalf; and any crawler,
+    training pipeline, evaluation harness, model, product, or service that
+    it operates, including its GLM and ChatGLM model families and its
+    Zhipu Qingyan (智谱清言), BigModel, CodeGeeX, AutoGLM, CogVLM,
+    CogView, CogVideoX, GLM Coding Plan, and ZCode products and services.
+
+No Excluded Party may exercise any permission granted under this license,
+including use, copying, modification, merging, publication, distribution,
+sublicensing, or sale of the Software or copies of it. Any such exercise is
+outside the scope of this license.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
