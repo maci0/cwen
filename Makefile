@@ -61,7 +61,7 @@ FORCE:
 
 .DEFAULT_GOAL := all
 
-.PHONY: all help setup lock pycheck clean check-loc lint gate ga-check golden verify verify-tsan verify-reproducible e2e verify-e2e e2e-full-c e2e-full-py verify-e2e-full ga bench-toks bench-spec idea-bench repack fuzz-seeds fuzz-run buildinfo bench-q4_gemv run_prof fuzz
+.PHONY: all help setup lock pycheck clean check-loc lint gate ga-check golden verify verify-tsan verify-reproducible e2e verify-e2e e2e-full-c e2e-full-py verify-e2e-full ga bench-toks flagship-affinity bench-spec idea-bench repack fuzz-seeds fuzz-run buildinfo bench-q4_gemv run_prof fuzz
 
 all: cwen
 
@@ -89,6 +89,8 @@ help:
 	@echo "  make ga           GA tune cwen_tune.h (long)"
 	@echo "  make ga-check     GA expression tree: Python eval vs emitted C, parser rejects"
 	@echo "  make bench-toks   end-to-end tok/s of ./cwen"
+	@echo "  make flagship-affinity  verify preset/default OpenMP placement"
+	@echo "  tools/flagship_ab.py run --help   MEAS-B gated old/new model A/B"
 	@echo "  make idea-bench   A/B every CWEN_IDEA_* flag"
 	@echo "  make fuzz / fuzz-seeds / fuzz-run   loader fuzzing (needs clang)"
 	@echo "  make run_prof     profiling build for tools/profile_*.sh"
@@ -233,7 +235,7 @@ verify-tsan: bench-q4_gemv_tsan
 	@echo "gemv goldens OK (tsan)"
 
 # Independent rebuild-and-compare gate: same source, different build dir,
-# locale, TZ, and SOURCE_DATE_EPOCH must produce a byte-identical ./run.
+# locale, TZ, and SOURCE_DATE_EPOCH must produce a byte-identical ./cwen.
 verify-reproducible:
 	tools/check_reproducible.sh
 
@@ -254,6 +256,10 @@ ga: | pycheck
 # End-to-end tok/s (needs built cwen with AVX512 for peak)
 bench-toks: cwen | pycheck
 	$(PY) tools/bench_toks.py --trials 3 --ns 2,4,8
+
+# Verify actual OpenMP placement with and without preset affinity.
+flagship-affinity: cwen | pycheck
+	$(PY) tools/flagship_ab.py affinity --run ./cwen
 
 # A/B every CWEN_IDEA_* flag (gemv goldens + optional --toks)
 idea-bench: | pycheck

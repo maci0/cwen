@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-command installer for cwen: clones (if needed), installs uv + .venv,
-# builds ./run (auto-detecting AVX-512 VNNI vs AVX2), downloads the pinned
+# builds ./cwen (auto-detecting AVX-512 VNNI vs AVX2), downloads the pinned
 # Qwen3.8-27B Q4_0 GGUF, and repacks the CWENR v5 sidecar.
 set -euo pipefail
 

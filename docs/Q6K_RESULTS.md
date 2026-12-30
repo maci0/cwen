@@ -43,8 +43,8 @@ the historical record.
 2. `dot_q6_bcol` for B=2..8 (cwen.c). Each 16-weight group decodes to one
    vector, then FMAs against every activation column. One accumulator per
    column. B is compile-time via the gemvb dispatch switch, so the
-   accumulator array allocates to registers; B=1 and B=9..16 keep the
-   per-column path (B>8 proven correct by bench_spec).
+   accumulator array allocates to registers; B=1 and B=9..16 kept the
+   per-column path in this revision (B>8 proven correct by bench_spec).
 3. bench_spec: every tensor checked at B=1..8 (odd sizes included),
    output.weight also at B=9,16, against B independent gemv calls.
    Tolerance stated explicitly in code, comments, and output: 1e-4 abs,
@@ -127,7 +127,7 @@ interleaved (means):
   cand 1.56 tok/s across 6 rounds. Expected: lm_head is 2-6% of a serial
   token here. Not slower anywhere.
 
-## Kill criterion: does not fire
+## Original kill criterion (2026-12-03): does not fire
 
 Microbenchmark confirms the work reduction (1.7-2.8x single column,
 2-10x batched). End-to-end, the candidate is faster wherever the head's
@@ -143,14 +143,94 @@ re-exec then inherits a one-CPU affinity mask, and the child reports
 "Number of places reduced from 16 to 1" and runs the whole team on one
 place. The re-exec only avoids this when the parent never initialized
 GOMP with a bind policy, i.e. when the env was NOT pre-set. Production
-./run (no preset env) takes the fast path. Pre-existing repo/box
+./cwen (no preset env) takes the fast path. Pre-existing repo/box
 interaction, not this change; both A/B arms always shared one config.
 Worth fixing the bench tools to stop pre-setting bind vars on shared
 boxes, or making the re-exec scrub its inherited affinity.
 
-## What I would try next
+2026-12-10 resolution: `cwen_omp_init` now skips re-exec when the caller
+already supplied both a bind policy and a place list. The initial libgomp
+placement remains intact, and the production no-preset path still re-execs.
+`cwen --check-omp` exposes actual worker placement; `make flagship-affinity`
+regresses both configurations. The integrated `tools/flagship_ab.py` runner
+sets the complete environment before startup and requires placement proof for
+both A/B binaries.
 
-Verify blocks at B=9 (d8+1) currently fall off the bcol path to the
-per-column loop; a two-accumulator-per-column variant at B=8..12 or a
-runtime-B row-pair split would cover the full d8 block. Measured cost
-today: 133 ms (fallback) vs 50.8 ms (bcol B=8) per sweep.
+Verification on the tooling working tree: AVX-512 and AVX2 goldens each passed
+5/5, `make gate` preserved the pinned token chain and determinism, and
+`tools/spec_e2e.py --quick` passed all stream-equality gates. The integrated
+runner was exercised end to end with a temporary K16 fake engine, including
+AB/BA order, JSON checkpoints, MEAS-B rejection, and divergent-stream failure.
+At this 2026-12-10 tooling gate no admitted old/new performance run had started.
+
+## 2026-12-19 clean MEAS-B flagship: the 10% claim fails
+
+The integrated runner completed 42 clean DFlash2 frames: seven workloads,
+three interleaved old/new repetitions, and 64 generated tokens. All 21 paired
+token streams were identical. Acceptance counts were identical across all six
+arms. The formal paired whole-corpus reductions were +4.8640%, +2.5969%, and
++2.4171%. The median was **+2.5969%**, below the predeclared 10% threshold.
+The claim fails and the threshold stays fixed.
+
+| workload | old median s | new median s | reduction |
+|---|---:|---:|---:|
+| repeat | 115.251800 | 108.864692 | +5.5419% |
+| strawberry | 56.312353 | 46.896474 | +16.7208% |
+| code | 69.778709 | 58.382773 | +16.3315% |
+| count | 81.955236 | 75.947729 | +7.3302% |
+| prose | 75.603076 | 65.808075 | +12.9558% |
+| long-repeat | 276.196599 | 280.588499 | -1.5901% |
+| long-code | 560.958350 | 554.847176 | +1.0894% |
+
+Six workload medians improved. `long-repeat` regressed, and `long-code` gained
+only 1.0894%. The long workloads dominate the corpus total and did not carry
+the isolated Q6_K gain through to 10%.
+
+Admission measured 87.90 W minimum sustained power and 350.8 GB/s standalone
+triad. The browser monitor and postflight were clear. The earlier
+browser-contended run is excluded from the public claim.
+
+Public raw frame arrays, acceptance counts, load/RSS, provenance, and the fixed
+claim threshold are in `data/meas_b_2026-12-19_dflash2.json`. The complete
+mode-by-mode record is `docs/MEAS_B_20261219.md`. Full flagship completion
+still requires independent Zen 4 or Zen 5 reproduction and the owner defense.
+
+## 2026-12-19 clean secondary MEAS-B results
+
+Verify, MTP, and serial decode were measured separately under fresh admission.
+Verify median paired block-time reductions are +0.9003% at B=2 (mixed rounds),
++4.0000% at B=4, and +13.7417% at B=8. MTP's median paired whole-corpus
+reduction is 6.612812%, with all seven workload medians positive and 21/21
+token comparisons identical. Serial's median paired reduction is 1.572655%,
+with paired rounds +1.572655%, -0.420689%, and +4.847467%; every per-workload
+median improved and all 21 token comparisons matched.
+
+Raw arrays and acceptance evidence are in
+`data/meas_b_2026-12-19_secondary.json`.
+
+## Upstream PR #21: B=9..16 verification merged (2026-12-28)
+
+Ian selected the tiled dispatch on 2026-12-19. The tile subsequently landed
+upstream before [PR #21](https://github.com/maci0/cwen/pull/21), `q6k: cover
+every B=9..16 in bench_spec`. PR #21 merged at 2026-12-28T02:18:36Z. Its merge
+commit and current upstream `main` are
+`1b53d3d2d7879d81ce726b8603edc465c101aa55`. It is a correctness/test
+follow-up with no production kernel changes and no new model-wide performance
+claim.
+
+PR #21 adds every-B=9..16 independent-GEMV coverage for native Q6_K and CWENR
+v5 Q6_KRS, B=9 whole-block coverage, an optional third `BLOCK_B` argument, and
+`-1` to skip the block sweep for GEMV-only runs. Q5_KR2 has a separate 2e-4
+absolute tolerance for scalar/vector FP32 reduction order; every other layout
+keeps 1e-4.
+
+Reported gates: native Q6_K 48/48 and Q6_KRS 48/48 on each of AVX-512 and
+AVX2; fast-int8 Q6_KRS 48/48 on AVX-512; `make gate`; and five sequential
+CWENR v5 `spec_e2e` cases with identical plain/d8/d3 streams. The focused B=9
+block result of 8989.8 -> 3969.6 ms (2.26x) is only the recorded break-even
+check, not a model-wide result.
+
+The fallback measurements above and all 2026-12-19 model measurements describe
+the revisions tested before the upstream tile. They remain historical evidence,
+not current-upstream timings. New publishable performance measurements require
+separately approved admission.

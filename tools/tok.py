@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Encode text to int32 token-id blob for ./run."""
+"""Encode text to int32 token-id blob for ./cwen."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Encode text to an int32 token-id blob for ./run.")
+    ap = argparse.ArgumentParser(description="Encode text to an int32 token-id blob for ./cwen.")
     ap.add_argument("text", nargs="?", default="Hello", help="text to encode")
     ap.add_argument("-o", "--out", default="prompt.ids", help="output int32 blob path")
     ap.add_argument(
