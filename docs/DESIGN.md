@@ -3,8 +3,8 @@
 | Field | Value |
 |-------|-------|
 | **Document** | Design specification |
-| **Date** | 2026-08-16 (rev 4.7 sync: 2026-08-24) |
-| **Status** | Draft (rev 4.7: n-gram cache shipped sync) |
+| **Date** | 2026-08-16 (rev 4.8 sync: 2026-12-30) |
+| **Status** | Draft (rev 4.8: MTP verified-commit execution) |
 | **CPU target** | **Zen 3 and above** (AVX2 baseline; AVX-512 / AVX-VNNI optional on Zen 4/5) |
 | **LOC** | Prefer lean single-file `cwen.c`; **no hard line cap** |
 | **Weight format** | **GGUF Q4_0** (`unsloth/Qwen3.8-27B-GGUF` / `Qwen3.8-27B-Q4_0.gguf`, **16056478688 B / ~15.0 GiB**) |
@@ -63,6 +63,7 @@ Architecture stays the hybrid HF model: 64 layers, 3:1 GatedDeltaNet : full atte
 | K18 | **Opt-in n-gram block speculation** (`CWEN_SPEC=1` or `-d/--draft-tokens N`, greedy-lossless) | A drafter proposes a block after the pending token; one batched forward scores it, then a greedy walk keeps the longest verified prefix plus the target's own next pick. Greedy output is bit-identical to serial decode by construction; `tools/spec_check.py` pins this (identical token streams, both modes). Knobs: `CWEN_SPEC_NGRAM_N` / `_MAX_DRAFT` / `_MIN_DRAFT` / `_COOLDOWN`; optional `CWEN_NGRAM_CACHE=path` persists the counted n-gram map (NGC2) across runs; the CLI flag sizes the block like other engines' `--spec-draft-n-max`, wins over env, and implies `CWEN_SPEC=1`. Trained DFlash2 drafter plugs in behind the same proposal contract (shipped as `CWEN_DFLASH`, PR17) |
 | K19 | **MTP nextn drafter** (`blk.64`, auto-detected; `CWEN_MTP=0` opts out) | The GGUF already ships a full decoder block plus `nextn.{eh_proj,enorm,hnorm,shared_head_norm}`. Stream slot *j* pairs token *t_j* with the target's final normed hidden *h_{j-1}* and predicts *t_{j+1}*; slot 0 has no predecessor hidden, so the stream starts at slot 1. Geometry is the target's full-attn layer (NH=24, NKV=4, HD=256, per-head interleaved q/gate, sigmoid output gate, sectioned RoPE), so it reuses `rope_apply` and `attention_heads_kv` rather than carrying its own copies. Chained drafts recurse on the nextn layer's own output, the single-block head having no deeper hidden to feed itself. Ranks below `CWEN_DFLASH` and above the n-gram map |
 | K20 | **Unpack-once batched GEMV** (`dot_q4_bcol`, AVX-512, `2 ≤ B ≤ 8`) | `gemvb` called a per-column dot B times per row, so the nibble split, int8→f32 widen and scale multiply ran B times while only the weight *load* was shared; `T_Q4_0RSI` had no batched path at all and fell through to the generic `gemv_row` loop. The kernel dequantizes each 32-weight block once into two `__m512` and FMAs against every column, one accumulator per column so `B ≤ 8` fits the register file. Wider blocks and non-AVX-512 builds keep the per-column path; `-DCWEN_NO_BCOL` compiles it out for A/B. Measured min-of-R on `bench_spec`: `attn_qkv` 1.61x and `ffn_gate` 2.07x at B=8, with the B=1 control flat. Correctness is gated by `bench_spec`, which checks every GEMVB B against B independent `gemv` calls |
+| K21 | **Commit-only and block-batched MTP state updates** | Verified commits use a K/V-only helper and retain embedding, token/predecessor-hidden norms, `eh_proj`, attention-input norm, K/V projections, K norm, RoPE, cache writes, and `NHprev`. Full `mtp_step()` remains the recursive-draft path. AVX-512 reference comparisons proved every traced K/V slot, `NHprev`, and `mtp_hpos` byte-identical before batching. Contiguous prefill and accepted-block rows then share `eh_proj` and K/V `gemvb` sweeps; CWENR pairs use the existing fused dual-matrix path. Per-position norm, RoPE, and cache placement stay explicit. The speculative driver also checks room before emitting a bonus token at the context cap, matching serial decode. |
 
 ---
 
@@ -428,6 +429,56 @@ depend on `(t_j, h_{j-1})` and not on slot *j-1*'s output, so a commit is a
 pure function of already-verified state, while only the chained *draft*
 carries the nextn layer's own hidden forward.
 
+### Verified commit execution (2026-12-30)
+
+`mtp_commit_step()` stops after the K/V cache writes. It does not compute Q,
+attention, attention output, MLP, or `shared_head_norm`; those operations are
+still required by `mtp_step()` when a recursive draft consumes the nextn
+output. Slot 0 only parks `h_0`. Every later commit consumes the old `NHprev`
+before replacing it with the current target hidden.
+
+The pruning gate used an AVX-512 full-step reference and raw per-commit dumps
+of `NHprev`, `mtp_hpos`, and the written K/V slots. `cmp` accepted every dump:
+one-token prefill, 10-token prefill, a 45-token repeat prompt with three full
+accepts, a 39-token prose prompt with three short walks, and a 60-token prompt
+at `CWEN_CTX=64`. Repeat, prose, and context-cap speculative tokens also match
+plain serial output. The context case exposed and fixed an extra speculative
+bonus emission after the last usable slot.
+
+### Batched verified commits
+
+`mtp_commit_block()` accepts a first absolute position, a contiguous verified
+token array, target residual rows and their stride, and a row count. B=1 uses
+the byte-proven serial helper. Wider blocks require the entry predecessor
+invariant and enough context slots. MTP-only aligned scratch holds at most
+`g_blk_bmax` rows, bounded by `SPEC_BMAX` and totaling 1.6875 MiB at B=16;
+its row strides are 64-byte multiples. The block computes target hidden rows separately, uses old `NHprev`
+for row 0 and target row `b-1` for row `b>0`, then batches `eh_proj` and K/V.
+Interleaved CWENR K/V weights use `gemvb_dual_same_shape()`. K norms, RoPE at
+each absolute position, cache placement, and the final `NHprev` update remain
+per-position operations. Batched prefill, full accepts, and short-walk kept
+prefixes each call this entry point once. Recursive drafts and serial target
+prefill do not use it.
+
+Batching changes the K/V reduction order, so byte identity is intentionally
+limited to the pruning stage and B=1. Across the 10-token prefill, full-accept,
+short-walk, and context-cap records, every `NHprev` and cursor remained
+byte-identical. Maximum absolute K/V differences from the serial pruned path
+were respectively `3.51667404e-06` and `5.7220459e-06`. The two no-proposal
+B=1 rows in the prose case remained byte-identical for K/V as well. All tested
+speculative streams matched plain serial output, and the full-accept and
+short-walk counts were unchanged in these cases. Final-source CWENR v5 runs
+repeated the full-accept and rollback checks successfully. Three consecutive
+resident server frames, `repeat -> prose -> repeat`, matched their serial
+prefixes and demonstrated reset across requests. The AVX2 build and the native
+GGUF path without a sidecar also produced the pinned eight-token MTP stream.
+A v5 run with 15 drafts completed a B=16 full accept with serial-identical
+output. AVX-512 and AVX2 goldens passed 5/5, and `make gate` reproduced the
+pinned serial chain identically twice.
+
+This is correctness evidence only. No new performance measurement was run, so
+the recorded end-to-end retention gate remains open.
+
 ---
 
 ## Speculative decoding landscape (2026-08-23)
@@ -581,7 +632,7 @@ compiles `AVX512=1`.
 2. If Q4_0 quality is unacceptable on a small eval, swap file to Q5_0 with same kernels. *(still open)* 
 3. Extend `dot_q4_bcol` to `T_Q4_1` (`ffn_down`) and `T_Q6_K` (`output.weight`): both still redo the unpack per column, and the lm_head is paid once per drafted token.
 4. Cheapen the MTP draft head. 27.8 ms of the 36.5 ms per proposal is the shared lm_head; DFlash2 sidesteps it with a top-16 selector walk.
-5. Batch MTP commits. Nextn slot K/V depend only on `(t_j, h_{j-1})`, not on the previous slot's output, so a prefill chunk or an accepted block could go through one `gemvb` sweep instead of one `gemv` per position. Worth roughly 5%.
+5. ~~Batch MTP commits~~ **Implemented 2026-12-30:** verified commits now batch contiguous `eh_proj` and K/V work. `NHprev` and B=1 K/V are byte-identical; wider K/V uses the documented reduction-order bound. Retention requires the separately approved prefill/decode measurement.
 
 ---
 
@@ -600,6 +651,7 @@ compiles `AVX512=1`.
 
 | Rev | Change |
 |-----|--------|
+| 4.8 | MTP verified commits prune dead nextn output work and batch contiguous K/V commits; raw state comparisons, numerical bounds, serial/speculative stream gates, and the context-cap bonus fix recorded |
 | 4.7 | Currency sync: counted n-gram map + persistent cache shipped (`CWEN_NGRAM_CACHE`, NGC2, least-hit eviction at the 2^18 cap; was "open option, not built"); K18 records the knob; globals sketch corrected to `MAX_SEQ=32768` with the runtime `CWEN_CTX` cap (default 4096) sizing the KV caches; layout adds generated `cwen_tune.h` |
 | 4.6 | Security & operability records the shipped untrusted-input fuzz harness (`make fuzz`/`fuzz-seeds`/`fuzz-run`, `tools/fuzz_loader.c`, `-DCWEN_FUZZ_LOADER`); no decision changes |
 | 4.6 | Speculation landscape section added: baseline/MTP/DFlash/DFlash2 comparison (published acceptance + cwen same-window walls), Q4-drafter zero-acceptance trap, verify ceiling numbers, PR18 MTP candidate noted (tensors already on disk); PR17 marked shipped |

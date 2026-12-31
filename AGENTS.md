@@ -41,6 +41,8 @@ Fuse for speed without mega-functions (`gemv2`, `gemv3`, `layer_fused_all`). Kee
 |------|--------------|---------|
 | `mlp` | `xb` | `hb` ← gate, `hb2` ← up |
 | `layer_full` | `xb` | `kh` ← wk, `vh` ← wv |
+| `mtp_commit_step` | `Nln` | `Nkh` ← wk, `Nvh` ← wv |
+| `mtp_commit_block` | `NBln` | `NBkh` ← wk, `NBvh` ← wv |
 
 ### Adding fusion
 
