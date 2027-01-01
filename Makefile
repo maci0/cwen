@@ -50,6 +50,7 @@ CFLAGS  ?= -O3 -std=c11 -Wall -Wextra -Wpedantic \
 LDFLAGS ?= -fopenmp -lm -flto -Wl,--gc-sections
 MODEL   ?= model/Qwen3.8-27B-Q4_0.gguf
 PY      := .venv/bin/python
+BACKEND_HEADERS := cwen_backend.h cwen_scalar.h cwen_x86.h
 
 # Diagnostics raised after the tree proved clean under -Werror on gcc across
 # all build configs (default, AVX512=1, bench targets). Portable classes stay
@@ -153,11 +154,11 @@ lock:
 pycheck:
 	@test -x .venv/bin/python || { echo "cwen: no .venv found; run 'make setup' first"; exit 1; }
 
-cwen: cwen.c cwen_tune.h $(BUILD_STAMP)
+cwen: cwen.c cwen_tune.h $(BACKEND_HEADERS) $(BUILD_STAMP)
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
 
 # Profiling binary: same flags the profile scripts used inline, now in one place.
-run_prof: cwen.c cwen_tune.h $(BUILD_STAMP_PROF)
+run_prof: cwen.c cwen_tune.h $(BACKEND_HEADERS) $(BUILD_STAMP_PROF)
 	$(CC) $(PROF_CFLAGS) -o $@ $< $(PROF_LDFLAGS)
 
 # Recorded build environment: toolchain + flags snapshot for reproducibility.
@@ -193,7 +194,7 @@ clean:
 # DFlash .spec, request frames, NGC2 cache round trip); needs clang.
 FUZZ_CC  ?= clang
 FUZZ_OUT ?= fuzz_out
-fuzz: cwen.c tools/fuzz_loader.c cwen_tune.h
+fuzz: cwen.c tools/fuzz_loader.c cwen_tune.h $(BACKEND_HEADERS)
 	$(FUZZ_CC) -O1 -g -std=c11 -mavx2 -mfma -mf16c \
 	  -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
 	  -DCWEN_FUZZ_LOADER -o fuzz_loader cwen.c tools/fuzz_loader.c -lm
@@ -213,13 +214,13 @@ fuzz-run: fuzz
 
 # Bench harness compiles only the gemv slice of cwen.c; the rest of the file
 # is unused by construction here, so drop just that one warning class.
-bench-q4_gemv: cwen.c cwen_tune.h $(BUILD_STAMP)
+bench-q4_gemv: cwen.c cwen_tune.h $(BACKEND_HEADERS) $(BUILD_STAMP)
 	$(CC) $(CFLAGS) -Wno-unused-function -DCWEN_BENCH_Q4_GEMV \
 	  -o bench_q4_gemv cwen.c $(LDFLAGS)
 
 # Block-speculation microbench: gemvb scaling + correctness, snapshot
 # rollback cost, verify-block vs serial sweep. Same TU, spec slice.
-bench-spec: cwen.c cwen_tune.h $(BUILD_STAMP)
+bench-spec: cwen.c cwen_tune.h $(BACKEND_HEADERS) $(BUILD_STAMP)
 	$(CC) $(CFLAGS) -Wno-unused-function -DCWEN_BENCH_SPEC \
 	  -o bench_spec cwen.c $(LDFLAGS)
 
@@ -248,7 +249,7 @@ verify: bench-q4_gemv | pycheck
 # Same golden set as 'verify' under ThreadSanitizer (needs clang): the bench
 # binary is instrumented, libgomp's own suspend/resume traffic is silenced via
 # tools/tsan-omp.supp; any other report exits nonzero and fails the target.
-bench-q4_gemv_tsan: cwen.c cwen_tune.h
+bench-q4_gemv_tsan: cwen.c cwen_tune.h $(BACKEND_HEADERS)
 	clang -O1 -g -std=c11 -fopenmp -mavx2 -mfma -mf16c \
 	  -fsanitize=thread -DCWEN_BENCH_Q4_GEMV -Wno-unused-function \
 	  -o bench_q4_gemv_tsan $< -lm
