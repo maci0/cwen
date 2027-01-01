@@ -50,7 +50,7 @@ Fuse for speed without mega-functions (`gemv2`, `gemv3`, `layer_fused_all`). Kee
 
 ## Norms
 
-- Pure C, single-file `cwen.c`; tools in `tools/`.
+- Pure C, one translation unit centered on `cwen.c`; CPU backend interfaces and implementations live in `cwen_backend.h`, `cwen_scalar.h`, and `cwen_x86.h`; tools in `tools/`.
 - Offline Q4_0 → CWENR via `make repack` / `tools/repack_q4.py`; no at-load heap repack.
 - Zen: default OpenMP on one CCD (`CWEN_OMP_THREADS` 16); `make AVX512=1` for peak.
 - No AI attribution in commits or comments. No em dashes in prose.
