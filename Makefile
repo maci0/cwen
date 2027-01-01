@@ -3,25 +3,53 @@
 ifeq ($(origin CC),default)
   CC := gcc
 endif
-# Default: AVX2 (Zen3+). Max speed on Zen4/5: make AVX512=1
+# Default: AVX2 (Zen3+). Max speed on Zen4/5: make AVX512=1 or SIMD=avx512.
+TARGET_TRIPLE := $(shell $(CC) -dumpmachine 2>/dev/null)
+SIMD ?=
+ifeq ($(SIMD),)
+  ifeq ($(AVX512),1)
+    SIMD := avx512
+  else
+    SIMD := avx2
+  endif
+endif
+ifeq ($(AVX512),1)
+  ifneq ($(SIMD),avx512)
+    $(error AVX512=1 requires SIMD=avx512, got '$(SIMD)')
+  endif
+endif
+ifeq ($(SIMD),scalar)
+  CPU_CFLAGS :=
+else ifeq ($(SIMD),avx2)
+  ifeq ($(filter x86_64% amd64%,$(TARGET_TRIPLE)),)
+    $(error SIMD=avx2 requires an x86-64 compiler target, got '$(TARGET_TRIPLE)')
+  endif
+  CPU_CFLAGS := -mavx2 -mfma -mf16c
+else ifeq ($(SIMD),avx512)
+  ifeq ($(filter x86_64% amd64%,$(TARGET_TRIPLE)),)
+    $(error SIMD=avx512 requires an x86-64 compiler target, got '$(TARGET_TRIPLE)')
+  endif
+  CPU_CFLAGS := -mavx2 -mfma -mf16c -mavx512f -mavx512bw -mavx512vl \
+                -mavx512dq -mavx512vnni -march=native -DCWEN_AVX512
+else
+  $(error unknown SIMD '$(SIMD)'; expected scalar, avx2, or avx512)
+endif
+export CC
+ifneq ($(filter command line environment,$(origin SIMD)),)
+  export SIMD
+endif
 # -fno-math-errno/-fno-trapping-math: free libm; -flto: cross-TU inline (single file still helps IPO)
 # -fomit-frame-pointer: one more reg on x86-64 hot loops
-CFLAGS  ?= -O3 -std=c11 -Wall -Wextra -Wpedantic -Wshadow=compatible-local -Wcast-align \
+CFLAGS  ?= -O3 -std=c11 -Wall -Wextra -Wpedantic \
            -Wstrict-prototypes -Wmissing-prototypes -Wdouble-promotion \
            -Wvla -Wwrite-strings -Wredundant-decls -Wundef -Wnull-dereference \
-           -Werror -fopenmp -mavx2 -mfma -mf16c \
+           -Werror -fopenmp $(CPU_CFLAGS) \
            -fno-math-errno -fno-trapping-math -fomit-frame-pointer -flto \
-           -falign-functions=64 -falign-loops=32 -falign-jumps=32 \
            -ffunction-sections -fdata-sections -fvisibility=hidden -fno-semantic-interposition \
            -ffile-prefix-map=$(CURDIR)=.
 LDFLAGS ?= -fopenmp -lm -flto -Wl,--gc-sections
 MODEL   ?= model/Qwen3.8-27B-Q4_0.gguf
 PY      := .venv/bin/python
-
-ifeq ($(AVX512),1)
-  # znver5: VNNI/BF16/VBMI available; we use FMA512 + wider dequant today
-  CFLAGS += -mavx512f -mavx512bw -mavx512vl -mavx512dq -mavx512vnni -march=native -DCWEN_AVX512
-endif
 
 # Diagnostics raised after the tree proved clean under -Werror on gcc across
 # all build configs (default, AVX512=1, bench targets). Portable classes stay
@@ -29,7 +57,9 @@ endif
 # keep unknown-warning-option from tripping -Werror under `make CC=clang`.
 CFLAGS += -Wcast-qual -Wformat=2 -Wdate-time
 ifeq ($(findstring clang,$(shell $(CC) --version)),)
-CFLAGS += -Wlogical-op -Wduplicated-cond -Wduplicated-branches \
+CFLAGS += -falign-functions=64 -falign-loops=32 -falign-jumps=32 \
+          -Wshadow=compatible-local -Wcast-align \
+          -Wlogical-op -Wduplicated-cond -Wduplicated-branches \
           -Wjump-misses-init -Walloc-zero -Warith-conversion \
           -Warray-bounds=2 -Wuse-after-free=3
 endif
@@ -43,13 +73,13 @@ PROF_CFLAGS  = -O3 -std=c11 -g -fno-omit-frame-pointer -Werror -fopenmp \
                -ffile-prefix-map=$(CURDIR)=.
 PROF_LDFLAGS = -fopenmp -lm
 
-# Rebuild when flags change (AVX512=1 toggle, CFLAGS/CC edit), not just sources.
+# Rebuild when flags change (SIMD/AVX512 toggle, CFLAGS/CC edit), not just sources.
 # The stamp file records the last-used command line; dependents rebuild iff it moved.
 BUILD_STAMP      := .build-flags
 BUILD_STAMP_PROF := .build-flags-prof
 
 $(BUILD_STAMP): FORCE
-	@printf '%s\n' 'cc=$(CC) | cflags=$(CFLAGS) | ldflags=$(LDFLAGS)' > $@.tmp
+	@printf '%s\n' 'cc=$(CC) | simd=$(SIMD) | target=$(TARGET_TRIPLE) | cflags=$(CFLAGS) | ldflags=$(LDFLAGS)' > $@.tmp
 	@if cmp -s $@ $@.tmp; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 $(BUILD_STAMP_PROF): FORCE
@@ -70,7 +100,9 @@ help:
 	@echo "cwen dev commands"
 	@echo "  make setup        create .venv + install Python deps (hash-checked requirements.lock)"
 	@echo "  make lock         regenerate requirements.lock from requirements.txt"
-	@echo "  make              build ./cwen; add AVX512=1 for Zen4/5 peak"
+	@echo "  make              build ./cwen; add AVX512=1 or SIMD=avx512 for Zen4/5 peak"
+	@echo "  make SIMD=scalar  build the portable C backend without x86 SIMD flags"
+	@echo "  make CC=clang     build with Clang instead of GCC"
 	@echo "  make verify       gemv goldens vs $(MODEL) (fast correctness loop)"
 	@echo "  make verify-tsan  gemv goldens under ThreadSanitizer (needs clang)"
 	@echo "  make verify-reproducible  rebuild-and-compare: bit-identical ./cwen across path/locale/TZ"
@@ -131,6 +163,8 @@ run_prof: cwen.c cwen_tune.h $(BUILD_STAMP_PROF)
 # Recorded build environment: toolchain + flags snapshot for reproducibility.
 buildinfo:
 	@printf 'cc=%s (%s)\n' "$$($(CC) -dumpfullversion 2>/dev/null || $(CC) -dumpversion)" "$(CC)"
+	@printf 'target=%s\n' '$(TARGET_TRIPLE)'
+	@printf 'simd=%s\n' '$(SIMD)'
 	@printf 'cflags=%s\n' '$(CFLAGS)'
 	@printf 'ldflags=%s\n' '$(LDFLAGS)'
 	@printf 'model=%s\n' '$(MODEL)'
