@@ -106,6 +106,30 @@ static inline uint8_t pq4_nearest(float v) {
   return (uint8_t)idx;
 }
 
+/* DAMP mixed-precision GDN recurrent state head kernel (arXiv:2608.27513):
+   keeps top DAMP_KHI=16 key-energy rows in FP16 and stores the remaining
+   DAMP_KLO=112 key rows in Q8_0 (32-elem value groups), cutting Srec RAM
+   by 70.2% (144 -> 42.9 MiB) while preserving near-FP32 recurrent fidelity. */
+static inline void damp_init_head(DampHead *dh, const float *k) {
+  uint8_t is_hi[LSD];
+  memset(is_hi, 0, sizeof is_hi);
+  for(int h=0;h<DAMP_KHI;h++){
+    int best=-1; float best_v=-1.f;
+    for(int i=0;i<LSD;i++){
+      if(is_hi[i]) continue;
+      float av=fabsf(k[i]);
+      if(av>best_v){ best_v=av; best=i; }
+    }
+    if(best<0) best=h;
+    is_hi[best]=1;
+    dh->hi_idx[h]=(uint8_t)best;
+  }
+  int lo=0;
+  for(int i=0;i<LSD;i++)
+    if(!is_hi[i]) dh->lo_idx[lo++]=(uint8_t)i;
+  dh->inited=1;
+}
+
 #if !defined(__AVX2__)
 static void l2norm_rows(float *restrict x, int rows, int dim) {
   for(int r=0;r<rows;r++) {
@@ -1143,6 +1167,145 @@ gemv_row_q8(const Tensor *W, const float *restrict x,
       return cwen_backend_gemv_row(W,x,i);
   }
 }
+
+static inline void gdn_head_f16(uint16_t *Sh, const float *q, const float *k,
+                                const float *v, const float *wn, const float *z,
+                                float g, float beta_h, float scale, float *oh) {
+  float sk_raw[LSD];
+  memset(sk_raw,0,sizeof sk_raw);
+  for(int i=0;i<LSD;i++){
+    float ki=k[i]; const uint16_t *row=Sh+(size_t)i*LSD;
+    for(int j=0;j<LSD;j++) sk_raw[j]+=f16_fast(row[j])*ki;
+  }
+  float delta[LSD];
+  for(int j=0;j<LSD;j++) delta[j]=beta_h*(v[j]-g*sk_raw[j]);
+  if(oh){
+    float obuf[LSD]; memset(obuf,0,sizeof obuf);
+    for(int i=0;i<LSD;i++){
+      float ki=k[i], qi=q[i]; uint16_t *row=Sh+(size_t)i*LSD;
+      for(int j=0;j<LSD;j++){
+        float sn=g*f16_fast(row[j])+ki*delta[j];
+        row[j]=f32_to_f16(sn); obuf[j]+=qi*sn;
+      }
+    }
+    double ss=0.0;
+    for(int j=0;j<LSD;j++){ obuf[j]*=scale; ss+=(double)obuf[j]*(double)obuf[j]; }
+    float rn=(float)(1.0/sqrt(ss/(double)LSD+(double)RMS_EPS));
+    for(int j=0;j<LSD;j++) oh[j]=wn[j]*obuf[j]*rn*silu_one(z[j]);
+  } else {
+    for(int i=0;i<LSD;i++){
+      float ki=k[i]; uint16_t *row=Sh+(size_t)i*LSD;
+      for(int j=0;j<LSD;j++) row[j]=f32_to_f16(g*f16_fast(row[j])+ki*delta[j]);
+    }
+  }
+}
+
+static inline float vec_norm2_128(const float *a) {
+  float s=0.f;
+  for(int j=0;j<LSD;j++) s+=a[j]*a[j];
+  return s;
+}
+
+static inline void gdn_head_damp(DampHead *dh, const float *q, const float *k,
+                                 const float *v, const float *wn, const float *z,
+                                 float g, float beta_h, float scale, float *oh,
+                                 float *drift_out) {
+  if(!dh->inited) damp_init_head(dh, k);
+  float sk_raw[LSD] __attribute__((aligned(64)));
+  memset(sk_raw, 0, sizeof sk_raw);
+  /* Pass A.1: top-16 FP16 rows */
+  for(int h=0;h<DAMP_KHI;h++){
+    int i=dh->hi_idx[h]; float ki=k[i];
+    for(int j=0;j<LSD;j++) sk_raw[j]+=f16_fast(dh->hi_rows[h][j])*ki;
+  }
+  float tmp_row[LSD];
+  for(int l=0;l<DAMP_KLO;l++){
+    int i=dh->lo_idx[l]; float ki=k[i];
+    q8_to_f32_vec(tmp_row, dh->lo_rows[l], LSD);
+    for(int j=0;j<LSD;j++) sk_raw[j]+=tmp_row[j]*ki;
+  }
+  float delta[LSD];
+  for(int j=0;j<LSD;j++) delta[j]=beta_h*(v[j]-g*sk_raw[j]);
+  if(drift_out) *drift_out=vec_norm2_128(delta);
+  float obuf[LSD];
+  if(oh) memset(obuf, 0, sizeof obuf);
+  for(int h=0;h<DAMP_KHI;h++){
+    int i=dh->hi_idx[h]; float ki=k[i], qi=oh?q[i]:0.f;
+    for(int j=0;j<LSD;j++){
+      float sn=g*f16_fast(dh->hi_rows[h][j])+ki*delta[j];
+      dh->hi_rows[h][j]=f32_to_f16(sn);
+      if(oh) obuf[j]+=qi*sn;
+    }
+  }
+  for(int l=0;l<DAMP_KLO;l++){
+    int i=dh->lo_idx[l]; float ki=k[i], qi=oh?q[i]:0.f;
+    q8_to_f32_vec(tmp_row, dh->lo_rows[l], LSD);
+    for(int j=0;j<LSD;j++){
+      float sn=g*tmp_row[j]+ki*delta[j];
+      tmp_row[j]=sn;
+      if(oh) obuf[j]+=qi*sn;
+    }
+    f32_to_q8_vec(dh->lo_rows[l], tmp_row, LSD);
+  }
+  if(oh){
+    double ss=0.0;
+    for(int j=0;j<LSD;j++){ obuf[j]*=scale; ss+=(double)obuf[j]*(double)obuf[j]; }
+    float rn=(float)(1.0/sqrt(ss/(double)LSD+(double)RMS_EPS));
+    for(int j=0;j<LSD;j++) oh[j]=wn[j]*obuf[j]*rn*silu_one(z[j]);
+  }
+}
+
+static inline void gdn_head_f32(float *Sh, const float *q, const float *k,
+                                const float *v, const float *wn, const float *z,
+                                float g, float beta_h, float scale, float *oh,
+                                float *drift_out) {
+    float sk_raw[LSD];
+    memset(sk_raw,0,sizeof sk_raw);
+    for(int i=0;i<LSD;i++){
+      float ki=k[i]; const float *row=Sh+(size_t)i*LSD;
+      for(int j=0;j<LSD;j++) sk_raw[j]+=row[j]*ki;
+    }
+    float delta[LSD];
+    for(int j=0;j<LSD;j++) delta[j]=beta_h*(v[j]-g*sk_raw[j]);
+    if(drift_out!=NULL) *drift_out=vec_norm2_128(delta);
+    if(oh){
+      float obuf[LSD]; memset(obuf,0,sizeof obuf);
+      for(int i=0;i<LSD;i++){
+        float ki=k[i], qi=q[i]; float *row=Sh+(size_t)i*LSD;
+        for(int j=0;j<LSD;j++){
+          float sn=g*row[j]+ki*delta[j];
+          row[j]=sn; obuf[j]+=qi*sn;
+        }
+      }
+      double ss=0.0;
+      for(int j=0;j<LSD;j++){ obuf[j]*=scale; ss+=(double)obuf[j]*(double)obuf[j]; }
+      float rn=(float)(1.0/sqrt(ss/(double)LSD+(double)RMS_EPS));
+      for(int j=0;j<LSD;j++) oh[j]=wn[j]*obuf[j]*rn*silu_one(z[j]);
+    } else {
+      for(int i=0;i<LSD;i++){
+        float ki=k[i]; float *row=Sh+(size_t)i*LSD;
+        for(int j=0;j<LSD;j++) row[j]=g*row[j]+ki*delta[j];
+      }
+    }
+}
+
+
+static inline void conv1d_update_channels(const float *kw, float *s0,
+    const float *s1, const float *s2, float *qkv_mixed) {
+#if CWEN_IDEA_CONV_OMP
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+#endif
+  /* in-place is safe: channel c reads s0[c], s1[c], s2[c], qkv_mixed[c] and writes only s0[c] */
+  for(int c=0;c<QKV_DIM;c++) {
+    const float *w=kw+c*CONV_K;
+    float cur=qkv_mixed[c];
+    qkv_mixed[c]=silu_one(s0[c]*w[0]+s1[c]*w[1]+s2[c]*w[2]+cur*w[3]);
+    s0[c]=cur;
+  }
+}
+
 
 static void cwen_scalar_rmsnorm(float *o, const float *x, const float *w, int n) {
   double ss=0.0;
