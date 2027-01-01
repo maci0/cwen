@@ -1307,6 +1307,28 @@ static inline void conv1d_update_channels(const float *kw, float *s0,
 }
 
 
+static inline void fmadd_vec_f32(float *restrict o, const float *restrict v, float a, int n) {
+  int i=0;
+  for(;i<n;i++) o[i]+=a*v[i];
+}
+
+static inline void scale_vec_f32(float *restrict o, float a, int n) {
+  int i=0;
+  for(;i<n;i++) o[i]*=a;
+}
+
+static inline double exp_sum_f32(float *restrict at, int n, float m_new) {
+  double sum=0.0;
+  int j=0;
+  for(;j<n;j++){ float ev=expf(at[j]-m_new); at[j]=ev; sum+=(double)ev; }
+  return sum;
+}
+
+
+static inline void attention_apply_gate(float *restrict o, const float *restrict g, float inv) {
+  for(int i=0;i<HD;i++) o[i]=(o[i]*inv)*sigmoid(g[i]);
+}
+
 static void cwen_scalar_rmsnorm(float *o, const float *x, const float *w, int n) {
   double ss=0.0;
   for(int i=0;i<n;i++) ss+=(double)x[i]*(double)x[i];

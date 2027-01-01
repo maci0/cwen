@@ -1867,32 +1867,6 @@ static void kv_evict_deltas(void) {
   kv_n = dst;
   free(keep);
 }
-static inline void fmadd_vec_f32(float *restrict o, const float *restrict v, float a, int n) {
-  int i=0;
-#if defined(CWEN_AVX512)
-  __m512 va=_mm512_set1_ps(a);
-  for(;i+16<=n;i+=16)
-    _mm512_storeu_ps(o+i,_mm512_fmadd_ps(va,_mm512_loadu_ps(v+i),_mm512_loadu_ps(o+i)));
-#elif defined(__AVX2__)
-  __m256 va=_mm256_set1_ps(a);
-  for(;i+8<=n;i+=8)
-    _mm256_storeu_ps(o+i,_mm256_fmadd_ps(va,_mm256_loadu_ps(v+i),_mm256_loadu_ps(o+i)));
-#endif
-  for(;i<n;i++) o[i]+=a*v[i];
-}
-static inline void scale_vec_f32(float *restrict o, float a, int n) {
-  int i=0;
-#if defined(CWEN_AVX512)
-  __m512 va=_mm512_set1_ps(a);
-  for(;i+16<=n;i+=16)
-    _mm512_storeu_ps(o+i,_mm512_mul_ps(_mm512_loadu_ps(o+i),va));
-#elif defined(__AVX2__)
-  __m256 va=_mm256_set1_ps(a);
-  for(;i+8<=n;i+=8)
-    _mm256_storeu_ps(o+i,_mm256_mul_ps(_mm256_loadu_ps(o+i),va));
-#endif
-  for(;i<n;i++) o[i]*=a;
-}
 static inline const float *kv_load_slot(const void *chunk, int mode,
                                         int off, int hkv, float *buf) {
   size_t idx=(size_t)off*NKV+(size_t)hkv;
@@ -1981,30 +1955,7 @@ attention_kv_range(void *const *Kc,void *const *Vc,int chunk_len,int k_mode,int 
       } else {
         m_new=m_run[m];
       }
-      double ltile=0.0;
-      int j=0;
-#if defined(CWEN_AVX512)
-      __m512 vmx=_mm512_set1_ps(m_new);
-      __m512d vs0=_mm512_setzero_pd(), vs1=_mm512_setzero_pd();
-      for(;j+16<=tlen;j+=16){
-        __m512 ev=exp512(_mm512_sub_ps(_mm512_loadu_ps(at+j),vmx));
-        _mm512_storeu_ps(at+j,ev);
-        vs0=_mm512_add_pd(vs0,_mm512_cvtps_pd(_mm512_castps512_ps256(ev)));
-        vs1=_mm512_add_pd(vs1,_mm512_cvtps_pd(_mm512_extractf32x8_ps(ev,1)));
-      }
-      ltile=_mm512_reduce_add_pd(_mm512_add_pd(vs0,vs1));
-#elif defined(__AVX2__)
-      __m256 vmx=_mm256_set1_ps(m_new);
-      __m256d vs0=_mm256_setzero_pd(), vs1=_mm256_setzero_pd();
-      for(;j+8<=tlen;j+=8){
-        __m256 ev=exp256(_mm256_sub_ps(_mm256_loadu_ps(at+j),vmx));
-        _mm256_storeu_ps(at+j,ev);
-        vs0=_mm256_add_pd(vs0,_mm256_cvtps_pd(_mm256_castps256_ps128(ev)));
-        vs1=_mm256_add_pd(vs1,_mm256_cvtps_pd(_mm256_extractf128_ps(ev,1)));
-      }
-      ltile=hsum256d(_mm256_add_pd(vs0,vs1));
-#endif
-      for(;j<tlen;j++){ float ev=expf(at[j]-m_new); at[j]=ev; ltile+=(double)ev; }
+      double ltile=exp_sum_f32(at,tlen,m_new);
       l_run[m]+=ltile;
     }
 
@@ -2038,21 +1989,6 @@ attention_kv_range(void *const *Kc,void *const *Vc,int chunk_len,int k_mode,int 
   }
 }
 
-static inline void attention_apply_gate(float *restrict o, const float *restrict g, float inv) {
-#if defined(CWEN_AVX512)
-  __m512 vinv=_mm512_set1_ps(inv);
-  for(int i=0;i<HD;i+=16)
-    _mm512_storeu_ps(o+i,_mm512_mul_ps(_mm512_mul_ps(_mm512_loadu_ps(o+i),vinv),
-                                       sigmoid512(_mm512_loadu_ps(g+i))));
-#elif defined(__AVX2__)
-  __m256 vinv=_mm256_set1_ps(inv);
-  for(int i=0;i<HD;i+=8)
-    _mm256_storeu_ps(o+i,_mm256_mul_ps(_mm256_mul_ps(_mm256_loadu_ps(o+i),vinv),
-                                       sigmoid256(_mm256_loadu_ps(g+i))));
-#else
-  for(int i=0;i<HD;i++) o[i]=(o[i]*inv)*sigmoid(g[i]);
-#endif
-}
 
 /* causal GQA heads at sequence position pos: online tiled FlashAttention-style
    softmax over KV[t0..pos], sigmoid-gated, output NH*HD into yout. Shared by
@@ -3013,30 +2949,7 @@ static void df_attn_window(int l,int P,int B) {
         Datt[j-tstart]=s; if(s>mx)mx=s;
       }
       int nvis=P+B-tstart;
-      double dsum=0.0;
-      int n=0;
-#if defined(CWEN_AVX512)
-      __m512 vmx=_mm512_set1_ps(mx);
-      __m512d vs0=_mm512_setzero_pd(), vs1=_mm512_setzero_pd();
-      for(;n+16<=nvis;n+=16){
-        __m512 ev=exp512(_mm512_sub_ps(_mm512_loadu_ps(Datt+n),vmx));
-        _mm512_storeu_ps(Datt+n,ev);
-        vs0=_mm512_add_pd(vs0,_mm512_cvtps_pd(_mm512_castps512_ps256(ev)));
-        vs1=_mm512_add_pd(vs1,_mm512_cvtps_pd(_mm512_extractf32x8_ps(ev,1)));
-      }
-      dsum=_mm512_reduce_add_pd(_mm512_add_pd(vs0,vs1));
-#elif defined(__AVX2__)
-      __m256 vmx=_mm256_set1_ps(mx);
-      __m256d vs0=_mm256_setzero_pd(), vs1=_mm256_setzero_pd();
-      for(;n+8<=nvis;n+=8){
-        __m256 ev=exp256(_mm256_sub_ps(_mm256_loadu_ps(Datt+n),vmx));
-        _mm256_storeu_ps(Datt+n,ev);
-        vs0=_mm256_add_pd(vs0,_mm256_cvtps_pd(_mm256_castps256_ps128(ev)));
-        vs1=_mm256_add_pd(vs1,_mm256_cvtps_pd(_mm256_extractf128_ps(ev,1)));
-      }
-      dsum=hsum256d(_mm256_add_pd(vs0,vs1));
-#endif
-      for(;n<nvis;n++){ float ev=expf(Datt[n]-mx); Datt[n]=ev; dsum+=(double)ev; }
+      double dsum=exp_sum_f32(Datt,nvis,mx);
       float inv=(float)(1.0/dsum);
       float *o=Dao_t+(size_t)b*DL_Q+(size_t)h*DL_HD;
       memset(o,0,DL_HD*sizeof(float));
