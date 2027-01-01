@@ -114,6 +114,96 @@ dot_q4_1(const block_q4_1 *restrict x, const float *restrict y, int n);
 static float CWEN_HOT
 dot_q8_0(const block_q8_0 *restrict w, const float *restrict y, int n);
 static float dot_f32(const float *restrict w, const float *restrict x, int n);
+static float CWEN_HOT
+dot_q4_0rs(const uint8_t *restrict qs, const uint16_t *restrict sc, const float *restrict y, int n);
+static void CWEN_HOT
+dot_q4_0rs_2row(const uint8_t *restrict qs0, const uint16_t *restrict sc0,
+                const uint8_t *restrict qs1, const uint16_t *restrict sc1,
+                const float *restrict y, int n, float *restrict o0, float *restrict o1);
+static void CWEN_HOT
+dot_q4_0rs_2mat(const uint8_t *restrict qsa, const uint16_t *restrict sca,
+                const uint8_t *restrict qsb, const uint16_t *restrict scb,
+                const float *restrict y, int n, float *restrict oa, float *restrict ob);
+static void CWEN_HOT
+dot_q4_0rsi_2mat(const uint8_t *restrict qsab, const uint16_t *restrict scab,
+                 const float *restrict y, int n, float *restrict oa, float *restrict ob);
+static float CWEN_HOT
+dot_q4_0rsi(const uint8_t *restrict qsab, const uint16_t *restrict scab,
+            int side, const float *restrict y, int n);
+static float CWEN_HOT
+dot_q4_0r(const block_q4_0r *restrict w, const float *restrict y, int n);
+static void CWEN_HOT
+dot_q4_0_2row(const block_q4_0 *restrict w0, const block_q4_0 *restrict w1,
+              const float *restrict y, int n, float *restrict o0, float *restrict o1);
+static void CWEN_HOT
+dot_q4_1_2row_sy(const block_q4_1 *restrict w0, const block_q4_1 *restrict w1,
+                 const float *restrict y, const float *restrict sy, int n,
+                 float *restrict o0, float *restrict o1);
+static void CWEN_HOT
+dot_q4_1_2row(const block_q4_1 *restrict w0, const block_q4_1 *restrict w1,
+              const float *restrict y, int n, float *restrict o0, float *restrict o1);
+static float CWEN_HOT
+dot_q5_K(const block_q5_K *restrict x, const float *restrict y, int n);
+static float CWEN_HOT
+dot_q6_K(const block_q6_K *restrict x, const float *restrict y, int n);
+static void CWEN_HOT
+dot_q6_K_2row(const block_q6_K *restrict x0, const block_q6_K *restrict x1,
+              const float *restrict y, int n, float *restrict o0, float *restrict o1);
+static void CWEN_HOT
+dot_q5_K_2row_sy(const block_q5_K *restrict x0, const block_q5_K *restrict x1,
+                 const float *restrict y, const float *restrict sy, int n,
+                 float *restrict o0, float *restrict o1);
+static float CWEN_HOT
+dot_q4_0r4_row(const block_q4_0r4 *restrict w, int lane, const float *restrict y, int n);
+static void CWEN_HOT
+dot_q4_0r4_4row(const block_q4_0r4 *restrict w, const float *restrict y, int n,
+                float *restrict o0, float *restrict o1,
+                float *restrict o2, float *restrict o3);
+static float CWEN_HOT
+dot_q4_1r4_row(const block_q4_1r4 *restrict w, int lane, const float *restrict y, int n);
+static void CWEN_HOT
+dot_q4_1r4_4row(const block_q4_1r4 *restrict w, const float *restrict y, int n,
+                float *restrict o0, float *restrict o1,
+                float *restrict o2, float *restrict o3);
+static void CWEN_HOT
+dot_q4_1r4_4row_sy(const block_q4_1r4 *restrict w, const float *restrict y,
+                   const float *restrict sy_buf, int n,
+                   float *restrict o0, float *restrict o1,
+                   float *restrict o2, float *restrict o3);
+static float CWEN_HOT
+dot_q8_0r4_row(const block_q8_0r4 *restrict w, int lane, const float *restrict y, int n);
+static void CWEN_HOT
+dot_q8_0r4_4row(const block_q8_0r4 *restrict w, const float *restrict y, int n,
+                float *restrict o0, float *restrict o1,
+                float *restrict o2, float *restrict o3);
+static float CWEN_HOT
+dot_q6_krs(const uint8_t *restrict qs, const block_q6_krs_sc *restrict sc,
+           const float *restrict y, int n);
+static void CWEN_HOT
+dot_q6_krs_2row(const uint8_t *restrict qs0, const block_q6_krs_sc *restrict sc0,
+                const uint8_t *restrict qs1, const block_q6_krs_sc *restrict sc1,
+                const float *restrict y, int n,
+                float *restrict o0, float *restrict o1);
+static float CWEN_HOT
+dot_q4_K(const block_q4_K *restrict x, const float *restrict y, int n);
+static void CWEN_HOT
+dot_q4_K_2row_sy(const block_q4_K *restrict x0, const block_q4_K *restrict x1,
+                 const float *restrict y, const float *restrict sy, int n,
+                 float *restrict o0, float *restrict o1);
+static float CWEN_HOT
+dot_q4_kr2_row(const block_q4_kr2 *restrict w, int lane, const float *restrict y, int n);
+static void CWEN_HOT
+dot_q4_kr2_2row_sy(const block_q4_kr2 *restrict w, const float *restrict y,
+                   const float *restrict sy, int n,
+                   float *restrict o0, float *restrict o1);
+static float CWEN_HOT
+dot_q5_kr2_row(const block_q5_kr2 *restrict w, int lane, const float *restrict y, int n);
+static void CWEN_HOT
+dot_q5_kr2_2row_sy(const block_q5_kr2 *restrict w, const float *restrict y,
+                   const float *restrict sy, int n,
+                   float *restrict o0, float *restrict o1);
+static inline float dot_q8s(const Tensor *restrict W, const float *restrict x,
+                            int row);
 
 static inline float cwen_backend_gemv_row(const Tensor *W, const float *x, int i);
 static inline void cwen_backend_gemv(const Tensor *W, const float *restrict x, float *restrict y);
@@ -204,14 +294,158 @@ static inline float cwen_backend_gemv_row(const Tensor *W, const float *x, int i
   }
 }
 
-static void CWEN_HOT
-gemv_impl(const Tensor *W, const float *restrict x, float *restrict y, int accum);
-
 static inline void cwen_backend_gemv(const Tensor *W, const float *restrict x, float *restrict y) {
   gemv_impl(W, x, y, 0);
 }
 static inline void cwen_backend_gemv_add(const Tensor *W, const float *restrict x, float *restrict y) {
   gemv_impl(W, x, y, 1);
+}
+
+/* Two same-shape mats over one activation, row-locked: an interleaved CWENR v4
+   pair (single data blob, A|B halves) or two split Q4_0RS streams. */
+static inline int dual_mat_ok(const Tensor *Wa, const Tensor *Wb) {
+  return (Wa->type==T_Q4_0RSI && Wb->type==T_Q4_0RSI && Wa->data==Wb->data) ||
+         (Wa->type==T_Q4_0RS && Wb->type==T_Q4_0RS);
+}
+
+static void CWEN_HOT
+cwen_backend_gemv_dual_same_shape(const Tensor *Wa, const Tensor *Wb,
+                     const float *restrict x, float *restrict ya, float *restrict yb) {
+  int M=Wa->ne1, K=Wa->ne0;
+  int il=(Wa->type==T_Q4_0RSI);
+  int nb=(int)q4r_nb(K);
+  int pfd=CWEN_PREFETCH>0?CWEN_PREFETCH:4;
+  size_t rqs=il?q4rsi_row_qs(K):((size_t)nb*16);
+  size_t rsc=il?((size_t)nb*2):(size_t)nb;
+  const uint8_t *qa=(const uint8_t*)Wa->data, *qb=il?NULL:(const uint8_t*)Wb->data;
+  const uint16_t *sa=(const uint16_t*)Wa->scales, *sb=il?NULL:(const uint16_t*)Wb->scales;
+  int fast=g_fast_int8 && nb<=MAX_Q8_ACT_BLK;
+  if(fast) quant_x_q8_0(x,Q8act,K);
+  int use_omp=gemv_use_omp(M,K);
+  if(fast && il){
+    int M2=M&~1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(use_omp)
+#endif
+    for(int i=0;i<M2;i+=2){
+      if(i+pfd+1<M){
+        cwen_pf_w(qa+(size_t)(i+pfd)*rqs);
+        cwen_pf_w(qa+(size_t)(i+pfd+1)*rqs);
+      }
+      dot_q4_0rsi_2mat_2row_q8(qa+(size_t)i*rqs,sa+(size_t)i*rsc,
+                               qa+(size_t)(i+1)*rqs,sa+(size_t)(i+1)*rsc,
+                               Q8act,nb,ya+i,yb+i,ya+i+1,yb+i+1);
+    }
+    if(M2<M)
+      dot_q4_0rsi_2mat_q8(qa+(size_t)M2*rqs,sa+(size_t)M2*rsc,Q8act,nb,ya+M2,yb+M2);
+    return;
+  }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(use_omp)
+#endif
+  for(int i=0;i<M;i++){
+    if(i+pfd<M){
+      cwen_pf_w(qa+(size_t)(i+pfd)*rqs);
+      if(!il) cwen_pf_w(qb+(size_t)(i+pfd)*rqs);
+    }
+    if(fast){
+      if(il) dot_q4_0rsi_2mat_q8(qa+(size_t)i*rqs,sa+(size_t)i*rsc,Q8act,nb,ya+i,yb+i);
+      else   dot_q4_0rs_2row_q8(qa+(size_t)i*rqs,sa+(size_t)i*rsc,
+                                qb+(size_t)i*rqs,sb+(size_t)i*rsc,Q8act,nb,ya+i,yb+i);
+    } else {
+      if(il) dot_q4_0rsi_2mat(qa+(size_t)i*rqs,sa+(size_t)i*rsc,x,K,ya+i,yb+i);
+      else   dot_q4_0rs_2mat(qa+(size_t)i*rqs,sa+(size_t)i*rsc,
+                             qb+(size_t)i*rqs,sb+(size_t)i*rsc,x,K,ya+i,yb+i);
+    }
+  }
+}
+
+/* Batched dual-mat gemv for paired T_Q4_0RSI / T_Q4_0RS: streams interleaved
+   weights once across all B columns instead of twice (ffn_gate+up, wk+wv). */
+static void CWEN_HOT
+cwen_backend_gemvb_dual_same_shape(const Tensor *Wa, const Tensor *Wb,
+                      const float *X, int xs,
+                      float *YA, int yas, float *YB, int ybs, int B) {
+  if(B==1){ cwen_backend_gemv_dual_same_shape(Wa,Wb,X,YA,YB); return; }
+  int M=Wa->ne1, K=Wa->ne0;
+  int il=(Wa->type==T_Q4_0RSI);
+  int nb=(int)q4r_nb(K);
+  int pfd=CWEN_PREFETCH>0?CWEN_PREFETCH:4;
+  size_t rqs=il?q4rsi_row_qs(K):((size_t)nb*16);
+  size_t rsc=il?((size_t)nb*2):(size_t)nb;
+  const uint8_t *qa=(const uint8_t*)Wa->data, *qb=il?NULL:(const uint8_t*)Wb->data;
+  const uint16_t *sa=(const uint16_t*)Wa->scales, *sb=il?NULL:(const uint16_t*)Wb->scales;
+  int use_omp=gemv_use_omp(M,K);
+#if defined(__AVX2__) && !defined(CWEN_NO_BCOL)
+  if(g_fast_int8 && nb<=MAX_Q8_ACT_BLK && B<=SPEC_BMAX){
+    quant_x_q8_0_blk(X,xs,Q8act_blk,K,B);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(use_omp)
+#endif
+    for(int i=0;i<M;i++){
+      if(i+pfd<M){
+        cwen_pf_w(qa+(size_t)(i+pfd)*rqs);
+        if(!il) cwen_pf_w(qb+(size_t)(i+pfd)*rqs);
+      }
+      if(il){
+        const uint8_t *qrow=qa+(size_t)i*rqs;
+        const uint16_t *srow=sa+(size_t)i*rsc;
+#define _DUALIQ_N(b0, bn) dot_q4_2row_bcol_q8(qrow,srow,qrow+16,srow+1,32,2, \
+                                              Q8act_blk+(size_t)(b0)*nb,nb,YA+(size_t)(b0)*yas+i,yas,YB+(size_t)(b0)*ybs+i,ybs,bn)
+#define _DUALIQ_1(b0) dot_q4_0rsi_2mat_q8(qrow,srow,Q8act_blk+(size_t)(b0)*nb,nb,YA+(size_t)(b0)*yas+i,YB+(size_t)(b0)*ybs+i)
+        GEMVB_STRIP_DISPATCH(B,_DUALIQ_N,_DUALIQ_1);
+#undef _DUALIQ_N
+#undef _DUALIQ_1
+      } else {
+        const uint8_t *qar=qa+(size_t)i*rqs, *qbr=qb+(size_t)i*rqs;
+        const uint16_t *sar=sa+(size_t)i*rsc, *sbr=sb+(size_t)i*rsc;
+#define _DUALSQ_N(b0, bn) dot_q4_2row_bcol_q8(qar,sar,qbr,sbr,16,1, \
+                                              Q8act_blk+(size_t)(b0)*nb,nb,YA+(size_t)(b0)*yas+i,yas,YB+(size_t)(b0)*ybs+i,ybs,bn)
+#define _DUALSQ_1(b0) dot_q4_0rs_2row_q8(qar,sar,qbr,sbr,Q8act_blk+(size_t)(b0)*nb,nb,YA+(size_t)(b0)*yas+i,YB+(size_t)(b0)*ybs+i)
+        GEMVB_STRIP_DISPATCH(B,_DUALSQ_N,_DUALSQ_1);
+#undef _DUALSQ_N
+#undef _DUALSQ_1
+      }
+    }
+    return;
+  }
+#endif
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(use_omp)
+#endif
+  for(int i=0;i<M;i++){
+    if(i+pfd<M){
+      cwen_pf_w(qa+(size_t)(i+pfd)*rqs);
+      if(!il) cwen_pf_w(qb+(size_t)(i+pfd)*rqs);
+    }
+#if defined(__AVX2__) && !defined(CWEN_NO_BCOL)
+    if(il){
+      const uint8_t *qrow=qa+(size_t)i*rqs;
+      const uint16_t *srow=sa+(size_t)i*rsc;
+#define _DUALI_N(b0, bn) dot_q4_2row_bcol(qrow,srow,qrow+16,srow+1,32,2, \
+                                          X+(size_t)(b0)*xs,xs,nb,YA+(size_t)(b0)*yas+i,yas,YB+(size_t)(b0)*ybs+i,ybs,bn)
+#define _DUALI_1(b0) dot_q4_0rsi_2mat(qrow,srow,X+(size_t)(b0)*xs,K,YA+(size_t)(b0)*yas+i,YB+(size_t)(b0)*ybs+i)
+      GEMVB_STRIP_DISPATCH(B,_DUALI_N,_DUALI_1);
+#undef _DUALI_N
+#undef _DUALI_1
+    } else {
+      const uint8_t *qar=qa+(size_t)i*rqs, *qbr=qb+(size_t)i*rqs;
+      const uint16_t *sar=sa+(size_t)i*rsc, *sbr=sb+(size_t)i*rsc;
+#define _DUALS_N(b0, bn) dot_q4_2row_bcol(qar,sar,qbr,sbr,16,1, \
+                                          X+(size_t)(b0)*xs,xs,nb,YA+(size_t)(b0)*yas+i,yas,YB+(size_t)(b0)*ybs+i,ybs,bn)
+#define _DUALS_1(b0) dot_q4_0rs_2mat(qar,sar,qbr,sbr,X+(size_t)(b0)*xs,K,YA+(size_t)(b0)*yas+i,YB+(size_t)(b0)*ybs+i)
+      GEMVB_STRIP_DISPATCH(B,_DUALS_N,_DUALS_1);
+#undef _DUALS_N
+#undef _DUALS_1
+    }
+#else
+    for(int b=0;b<B;b++){
+      if(il) dot_q4_0rsi_2mat(qa+(size_t)i*rqs,sa+(size_t)i*rsc,X+(size_t)b*xs,K,YA+(size_t)b*yas+i,YB+(size_t)b*ybs+i);
+      else   dot_q4_0rs_2mat(qa+(size_t)i*rqs,sa+(size_t)i*rsc,qb+(size_t)i*rqs,sb+(size_t)i*rsc,
+                             X+(size_t)b*xs,K,YA+(size_t)b*yas+i,YB+(size_t)b*ybs+i);
+    }
+#endif
+  }
 }
 
 #endif
