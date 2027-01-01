@@ -6,11 +6,12 @@ cd "$ROOT"
 OUT="${1:-.}"
 mkdir -p "$OUT"
 
-make AVX512=1 >/dev/null
-make AVX512=1 bench-q4_gemv >/dev/null
+SIMD="${SIMD:-avx512}"
+make SIMD="$SIMD" >/dev/null
+make SIMD="$SIMD" bench-q4_gemv >/dev/null
 
 fail=0
-echo "=== gemv goldens $(date -Iseconds) ===" | tee "$OUT/test_gemv.log"
+echo "=== gemv goldens ($SIMD) $(date -Iseconds) ===" | tee "$OUT/test_gemv.log"
 ndirs=0
 # Same set make verify iterates: four layer-0 gemvs (incl. the interleaved
 # ffn_gate pair side) + output.weight (Q6_K);
