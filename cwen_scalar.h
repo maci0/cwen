@@ -26,7 +26,200 @@ static float sigmoid(float x) {
 #endif
 }
 
+/* ---- f16 ---- */
+static inline float f16_to_f32(uint16_t h) {
+  uint32_t s = (h>>15)&1, e = (h>>10)&0x1f, f = h&0x3ff, u;
+  if (e==0) { if (!f) return s ? -0.f : 0.f; /* denorm */ float x=ldexpf((float)f, -24); return s?-x:x; }
+  if (e==31) return f ? NAN : (s ? -INFINITY : INFINITY);
+  u = (s<<31) | ((e-15+127)<<23) | (f<<13);
+  float r; memcpy(&r,&u,4); return r;
+}
+
+/* ---- quant dequant one row -> f32, then dot ---- */
+static inline void get_scale_min_k4(int j, const uint8_t *q, uint8_t *d, uint8_t *m) {
+  if (j < 4) { *d = q[j]&63; *m = q[j+4]&63; }
+  else { *d = (q[j+4]&0xF)|((q[j-4]>>6)<<4); *m = (q[j+4]>>4)|((q[j-0]>>6)<<4); }
+}
+/* Scalar fallback shared by every Q4_0-family kernel's non-SIMD path:
+   one 16-byte block, low nibble -> yy[j], high nibble -> yy[j+16], both -8. */
+static inline float dot_nib16(const uint8_t *restrict q, float d, const float *restrict yy) {
+  float s=0;
+  for(int j=0;j<16;j++)
+    s+=((int)(q[j]&0xF)-8)*d*yy[j]+((int)(q[j]>>4)-8)*d*yy[j+16];
+  return s;
+}
+
+#if !defined(__F16C__)
+static inline float f16_fast(uint16_t h) { return f16_to_f32(h); }
+static inline uint16_t f32_to_f16(float x) {
+  /* Software round-to-nearest-even, bit-matching _mm_cvtps_ph: a plain
+     exponent-field shift wraps small exponents through unsigned arithmetic
+     (1e-8f decoded as a ~65504-scale value) and maps Inf onto a finite
+     number, silently corrupting CWENR v2 split scales on non-F16C builds. */
+  union { float f; uint32_t u; } v; v.f=x;
+  uint32_t sign=(v.u>>16)&0x8000u, rest=v.u&0x7fffffffu;
+  if(rest>=0x7f800000u) /* Inf; NaN -> canonical quiet NaN */
+    return (uint16_t)(sign|0x7c00u|(rest>0x7f800000u?0x0200u:0));
+  if(rest<0x33000000u) /* |x| < 2^-25: rounds to zero, keeps signed zero */
+    return (uint16_t)sign;
+  uint32_t e=rest>>23, m=rest&0x7fffffu;
+  if(e<113){ /* half denormal range: quantize to 2^-24 units, RNE */
+    uint32_t t=0x800000u|m, sh=126u-e, half=1u<<(sh-1);
+    uint32_t r=t>>sh, rem=t&((half<<1)-1u);
+    if(rem>half||(rem==half&&(r&1u))) r++;
+    return (uint16_t)(sign+r);
+  }
+  uint32_t he=e-112u, r=m>>13u, rem=m&0x1fffu;
+  if(rem>0x1000u||(rem==0x1000u&&(r&1u))){ if(++r==0x400u){ r=0; he++; } }
+  if(he>=31u) return (uint16_t)(sign|0x7c00u);
+  return (uint16_t)(sign|(he<<10)|r);
+}
+#endif
+
+/* PlanarQuant 4-bit (PQ4): 16 fixed 2D Givens rotations per 32-elem block +
+   RMS normalization + 16-centroid N(0,1) Lloyd-Max codebook (18 bytes / 32 elems = 4.5 bpe). */
+static const float PQ4_CB[16] = {
+  -2.7326f, -2.0690f, -1.6180f, -1.2562f, -0.9423f, -0.6568f, -0.3881f, -0.1284f,
+   0.1284f,  0.3881f,  0.6568f,  0.9423f,  1.2562f,  1.6180f,  2.0690f,  2.7326f
+};
+static const float PQ4_MID[15] = {
+  -2.40080f, -1.84350f, -1.43710f, -1.09925f, -0.79955f, -0.52245f, -0.25825f, 0.00000f,
+   0.25825f,  0.52245f,  0.79955f,  1.09925f,  1.43710f,  1.84350f,  2.40080f
+};
+static const float PQ4_C32[32] __attribute__((aligned(64))) = {
+  0.9987955f, 0.9987955f, 0.9891765f, 0.9891765f, 0.9700313f, 0.9700313f, 0.9415441f, 0.9415441f,
+  0.9039893f, 0.9039893f, 0.8577286f, 0.8577286f, 0.8032075f, 0.8032075f, 0.7409511f, 0.7409511f,
+  0.6715590f, 0.6715590f, 0.5956993f, 0.5956993f, 0.5141027f, 0.5141027f, 0.4275551f, 0.4275551f,
+  0.3368899f, 0.3368899f, 0.2429802f, 0.2429802f, 0.1467305f, 0.1467305f, 0.0490677f, 0.0490677f
+};
+static const float PQ4_S32[32] __attribute__((aligned(64))) = {
+  0.0490677f, 0.0490677f, 0.1467305f, 0.1467305f, 0.2429802f, 0.2429802f, 0.3368899f, 0.3368899f,
+  0.4275551f, 0.4275551f, 0.5141027f, 0.5141027f, 0.5956993f, 0.5956993f, 0.6715590f, 0.6715590f,
+  0.7409511f, 0.7409511f, 0.8032075f, 0.8032075f, 0.8577286f, 0.8577286f, 0.9039893f, 0.9039893f,
+  0.9415441f, 0.9415441f, 0.9700313f, 0.9700313f, 0.9891765f, 0.9891765f, 0.9987955f, 0.9987955f
+};
+static inline uint8_t pq4_nearest(float v) {
+  int idx = (v >= PQ4_MID[7]) ? 8 : 0;
+  idx += (v >= PQ4_MID[idx + 3]) ? 4 : 0;
+  idx += (v >= PQ4_MID[idx + 1]) ? 2 : 0;
+  idx += (v >= PQ4_MID[idx])     ? 1 : 0;
+  return (uint8_t)idx;
+}
+
 #if !defined(__AVX2__)
+static void l2norm_rows(float *restrict x, int rows, int dim) {
+  for(int r=0;r<rows;r++) {
+    float *p=x+r*dim; double ss=0.0;
+    for(int i=0;i<dim;i++) ss+=(double)p[i]*(double)p[i];
+    float s=(float)(1.0/sqrt(ss+(double)RMS_EPS));
+    for(int i=0;i<dim;i++) p[i]*=s;
+  }
+}
+
+static inline void f32_to_f16_vec(uint16_t *restrict dst, const float *restrict src, int n) {
+  int i=0;
+  for(;i<n;i++) dst[i]=f32_to_f16(src[i]);
+}
+
+static inline void f16_to_f32_vec(float *restrict dst, const uint16_t *restrict src, int n) {
+  int i=0;
+  for(;i<n;i++) dst[i]=f16_fast(src[i]);
+}
+
+static inline void f32_to_q8_vec(block_q8_0 *restrict dst, const float *restrict src, int n) {
+  assert(n%QK4==0);
+  int nb=n/QK4;
+  for(int b=0;b<nb;b++){
+    const float *xx=src+(size_t)b*QK4;
+    float amax=0.0f;
+    for(int j=0;j<QK4;j++){ float a=fabsf(xx[j]); if(a>amax) amax=a; }
+    float d=amax*(1.0f/127.0f);
+    float id=(amax>0.0f)?(127.0f/amax):0.0f;
+    dst[b].d=f32_to_f16(d);
+    for(int j=0;j<QK4;j++){
+      int32_t q=(int32_t)lrintf(xx[j]*id);
+      if(q>127) q=127; else if(q<-127) q=-127;
+      dst[b].qs[j]=(int8_t)q;
+    }
+  }
+}
+
+static inline void q8_to_f32_vec(float *restrict dst, const block_q8_0 *restrict src, int n) {
+  assert(n%QK4==0);
+  int nb=n/QK4;
+  for(int b=0;b<nb;b++){
+    float *out=dst+(size_t)b*QK4;
+    float d=f16_fast(src[b].d);
+    for(int j=0;j<QK4;j++) out[j]=(float)src[b].qs[j]*d;
+  }
+}
+
+static inline void f32_to_pq4_vec(block_pq4 *restrict dst, const float *restrict src, int n) {
+  assert(n%QK4==0);
+  int nb=n/QK4;
+  float rot[QK4] __attribute__((aligned(64)));
+  for(int b=0;b<nb;b++){
+    const float *xx=src+(size_t)b*QK4;
+    float ss=0.0f;
+    for(int j=0;j<QK4;j+=2){
+      float a=xx[j], bv=xx[j+1], c=PQ4_C32[j], s=PQ4_S32[j];
+      ss+=a*a+bv*bv;
+      rot[j]=a*c-bv*s;
+      rot[j+1]=bv*c+a*s;
+    }
+    float rms=sqrtf(ss*(1.0f/(float)QK4));
+    if(!(rms>1e-7f)){
+      dst[b].d=0;
+      memset(dst[b].qs,0,16);
+      continue;
+    }
+    uint16_t d16=f32_to_f16(rms);
+    float d_eff=f16_fast(d16);
+    float inv=(d_eff>0.0f)?(1.0f/d_eff):0.0f;
+    dst[b].d=d16;
+    for(int j=0;j<16;j++){
+      uint8_t lo=pq4_nearest(rot[2*j]*inv);
+      uint8_t hi=pq4_nearest(rot[2*j+1]*inv);
+      dst[b].qs[j]=(uint8_t)(lo|(hi<<4));
+    }
+  }
+}
+
+static inline void pq4_to_f32_vec(float *restrict dst, const block_pq4 *restrict src, int n) {
+  assert(n%QK4==0);
+  int nb=n/QK4;
+  float tmp[QK4] __attribute__((aligned(64)));
+  for(int b=0;b<nb;b++){
+    float *out=dst+(size_t)b*QK4;
+    float d=f16_fast(src[b].d);
+    if(d==0.0f){ memset(out,0,QK4*sizeof(float)); continue; }
+    const uint8_t *qs=src[b].qs;
+    for(int j=0;j<16;j++){
+      uint8_t byte=qs[j];
+      tmp[2*j]  =PQ4_CB[byte&0xFu];
+      tmp[2*j+1]=PQ4_CB[byte>>4];
+    }
+    for(int j=0;j<QK4;j+=2){
+      float a=tmp[j]*d, bv=tmp[j+1]*d, c=PQ4_C32[j], s=PQ4_S32[j];
+      out[j]=a*c+bv*s;
+      out[j+1]=bv*c-a*s;
+    }
+  }
+}
+
+static inline float dot_f32_f16(const float *restrict a, const uint16_t *restrict b, int n) {
+  float s=0.f;
+  for(int i=0;i<n;i++) s+=a[i]*f16_fast(b[i]);
+  return s;
+}
+
+static inline void compute_sy_buf(const float *restrict x, float *restrict sy, int n32) {
+  for(int b=0;b<n32;b++){
+    const float *xx=x+(size_t)b*32;
+    float s=0.0f; for(int j=0;j<32;j++) s+=xx[j]; sy[b]=s;
+  }
+}
+
 static float CWEN_HOT
 dot_q4_0(const block_q4_0 *restrict x, const float *restrict y, int n) {
   assert(n%QK4==0);
