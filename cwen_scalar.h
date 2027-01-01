@@ -27,6 +27,47 @@ static float sigmoid(float x) {
 }
 
 #if !defined(__AVX2__)
+static float CWEN_HOT
+dot_q4_0(const block_q4_0 *restrict x, const float *restrict y, int n) {
+  assert(n%QK4==0);
+  int nb=n/QK4;
+  float sum=0;
+  for(int i=0;i<nb;i++) {
+    float d=f16_to_f32(x[i].d); const float *yy=y+i*QK4;
+    sum += dot_nib16(x[i].qs,d,yy);
+  }
+  return sum;
+}
+
+static float CWEN_HOT
+dot_q4_1(const block_q4_1 *restrict x, const float *restrict y, int n) {
+  assert(n%QK4==0); int nb=n/QK4;
+  float sum=0;
+  for(int i=0;i<nb;i++) {
+    float d=f16_to_f32(x[i].d), m=f16_to_f32(x[i].m); const float *yy=y+i*QK4;
+    for(int j=0;j<QK4/2;j++) {
+      int x0=x[i].qs[j]&0xF, x1=x[i].qs[j]>>4;
+      sum += (x0*d+m)*yy[j] + (x1*d+m)*yy[j+QK4/2];
+    }
+  }
+  return sum;
+}
+
+static float CWEN_HOT
+dot_q8_0(const block_q8_0 *restrict w, const float *restrict y, int n) {
+  assert(n%QK4==0);
+  int nb=n/QK4;
+  float sum=0;
+  for(int i=0;i<nb;i++){
+    float d=f16_fast(w[i].d); const float *yy=y+i*QK4;
+    for(int j=0;j<32;j++) sum += (float)w[i].qs[j]*d*yy[j];
+  }
+  return sum;
+}
+static float dot_f32(const float *restrict w, const float *restrict x, int n) {
+  float s=0; for(int i=0;i<n;i++) s+=w[i]*x[i]; return s;
+}
+
 static void cwen_scalar_rmsnorm(float *o, const float *x, const float *w, int n) {
   double ss=0.0;
   for(int i=0;i<n;i++) ss+=(double)x[i]*(double)x[i];
