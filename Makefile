@@ -30,7 +30,7 @@ else ifeq ($(SIMD),avx512)
     $(error SIMD=avx512 requires an x86-64 compiler target, got '$(TARGET_TRIPLE)')
   endif
   CPU_CFLAGS := -mavx2 -mfma -mf16c -mavx512f -mavx512bw -mavx512vl \
-                -mavx512dq -mavx512vnni -march=native -DCWEN_AVX512
+                -mavx512dq -mavx512vnni -DCWEN_AVX512
 else
   $(error unknown SIMD '$(SIMD)'; expected scalar, avx2, or avx512)
 endif
