@@ -198,7 +198,7 @@ static void *Rmap; static size_t Rmap_len; /* offline .cwenr mmap (Q4_0R blobs) 
 static int Rfd = -1; /* kept open for CWENR v5 per-layer posix_fadvise streaming */
 static size_t LayerR_lo[L], LayerR_hi[L]; /* contiguous file-offset span per layer */
 static void *Q4qs_arena; static void *Q4sc_arena; /* qs uint8, scales f16 (half BW) */
-static size_t Q4qs_n, Q4sc_n; /* live byte counts (fuzzer invariant checks) */
+static size_t Q4qs_n __attribute__((unused)), Q4sc_n __attribute__((unused)); /* live byte counts (fuzzer invariant checks) */
 /* pair_side: 0=A/solo, 1=B (second half of interleaved block) */
 typedef struct { const void *data; const void *scales; int type; int ne0, ne1; int pair_side; } Tensor;
 static Tensor Tens[1024]; static char Tnames[1024][96]; static int Ntens;
@@ -266,7 +266,7 @@ static int g_kv_mode; /* KV_F16 (default), KV_F32 (CWEN_KV_F32=1), KV_Q8 (CWEN_K
 static int g_kv_budget; /* CWEN_KV_BUDGET=N: DeltaS GDN-drift guided KV eviction cap (0=off) */
 static int kv_n;        /* active KV slots when g_kv_budget > 0 */
 static float *DeltaS_score; /* per-slot accumulated ||Delta S||^2 drift score [g_kv_budget+1] */
-static long long g_deltas_evictions, g_deltas_evicted_toks;
+static long long g_deltas_evictions __attribute__((unused)), g_deltas_evicted_toks __attribute__((unused));
 static int g_prefix_cache;  /* CWEN_PREFIX_CACHE=1: agent-loop prefix checkpoint in server_loop */
 static int g_stream_mode = -1; /* -1=auto, 0=resident, 1=stream (CWEN_STREAM) */
 static int g_streaming;        /* effective weight streaming flag */
@@ -321,9 +321,9 @@ static int spec_enabled;
 static int Scfg_n_key = 16;     /* lookup key length (recent-match scan) */
 static int Scfg_max_draft = 8;  /* block = 1 pending + up to N drafts */
 static int Scfg_min_draft = 2;  /* below this a block pass is not worth it */
-static int Scfg_cooldown = 8;   /* plain steps after repeated full rejects */
+static int Scfg_cooldown __attribute__((unused)) = 8;   /* plain steps after repeated full rejects */
 static int Scfg_debug;          /* per-cycle speculation trace (CWEN_SPEC_DEBUG=1) */
-static float Scfg_dspark_min_surv = 0.25f; /* CWEN_DSPARK_MIN_SURV (0 disables) */
+static float Scfg_dspark_min_surv __attribute__((unused)) = 0.25f; /* CWEN_DSPARK_MIN_SURV (0 disables) */
 static int Scfg_spec_topv = 0; /* CWEN_SPEC_TOPV (FR-Spec draft lm_head cap; 0=full V) */
 /* block scratch: per-position activations (aliased arena; Blogits when spec_enabled or g_batch>1) */
 static int g_blk_bmax;
@@ -484,7 +484,7 @@ static inline __m256 exp256(__m256 x) {
   y=_mm256_mul_ps(y,_mm256_castsi256_ps(two));
   return _mm256_andnot_ps(under,y);
 }
-static inline __m256 sigmoid256(__m256 x) {
+static inline __attribute__((unused)) __m256 sigmoid256(__m256 x) {
   __m256 one=_mm256_set1_ps(1.f);
   __m256 nx=_mm256_xor_ps(x,_mm256_set1_ps(-0.0f));
   return _mm256_div_ps(one,_mm256_add_ps(one,exp256(nx)));
@@ -607,7 +607,7 @@ static void rmsnorm(float *o, const float *x, const float *w, int n) {
 }
 /* Fast sigmoid: clipped rational approx (idea FAST_SILU). Quality-rejected
    (broke the argmax chain); reachable only via the flag. */
-static inline float sigmoid_fast(float x) {
+static inline __attribute__((unused)) float sigmoid_fast(float x) {
   if(x>12.f) return 1.f;
   if(x<-12.f) return 0.f;
   /* 0.5 + 0.5*x*(1 - |x|/6 + x^2/24) clipped rational-ish */
@@ -621,7 +621,7 @@ static inline float silu_one(float x) {
   return x*(1.f/(1.f+expf(-x)));
 #endif
 }
-static inline void silu_vec(float *restrict x, int n) {
+static inline __attribute__((unused)) void silu_vec(float *restrict x, int n) {
 #if defined(CWEN_AVX512)
   int i=0;
   for(;i<n;i+=16) store_pad16(x,n,i,silu512(load_pad16(x,n,i)));
@@ -1045,7 +1045,7 @@ static inline float dot_f32_f16(const float *restrict a, const uint16_t *restric
 }
 
 #if defined(__AVX2__)
-static inline void i8x16_to_f32x16(__m128i a, __m256 *o0, __m256 *o1) {
+static inline __attribute__((unused)) void i8x16_to_f32x16(__m128i a, __m256 *o0, __m256 *o1) {
   *o0=_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(a));
   *o1=_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(a,8)));
 }
@@ -1075,7 +1075,7 @@ static inline void q4_nib_fma_avx2(__m128i q, __m128i m4, __m128i m8,
   *acc1=_mm256_fmadd_ps(t1,vd,*acc1);
 }
 /* Scale-factored unsigned Q4_1 nibble dot against preloaded y0..y3. */
-static inline __m256 q4_1_nib_dot_y4_avx2(__m128i q, __m128i m4,
+static inline __attribute__((unused)) __m256 q4_1_nib_dot_y4_avx2(__m128i q, __m128i m4,
                                           __m256 y0, __m256 y1, __m256 y2, __m256 y3) {
   __m128i lo=_mm_and_si128(q,m4);
   __m128i hi=_mm_and_si128(_mm_srli_epi16(q,4),m4);
@@ -1086,7 +1086,7 @@ static inline __m256 q4_1_nib_dot_y4_avx2(__m128i q, __m128i m4,
   return _mm256_add_ps(t0,t1);
 }
 /* Dual-acc FMA chains with scale factoring; NTA prefetch for streaming W. */
-static inline float __attribute__((hot))
+static inline __attribute__((unused)) float __attribute__((hot))
 dot_q4_0_avx(const block_q4_0 *restrict x, const float *restrict y, int nb) {
   __m256 acc0=_mm256_setzero_ps(), acc1=_mm256_setzero_ps();
   const __m128i m4=_mm_set1_epi8(0x0f), m8=_mm_set1_epi8(8);
@@ -1611,7 +1611,7 @@ static void CWEN_HOT
 dot_q4_0_2row(const block_q4_0 *restrict w0, const block_q4_0 *restrict w1,
               const float *restrict y, int n, float *restrict o0, float *restrict o1) {
   assert(n%QK4==0);
-  int nb=n/QK4;
+  int nb __attribute__((unused))=n/QK4;
 #if defined(CWEN_AVX512)
   __m512 a0=_mm512_setzero_ps(), a1=_mm512_setzero_ps();
   __m512 b0=_mm512_setzero_ps(), b1=_mm512_setzero_ps();
@@ -1719,7 +1719,7 @@ dot_q4_1_2row_sy(const block_q4_1 *restrict w0, const block_q4_1 *restrict w1,
                  const float *restrict y, const float *restrict sy, int n,
                  float *restrict o0, float *restrict o1) {
   assert(n%QK4==0);
-  int nb=n/QK4;
+  int nb __attribute__((unused))=n/QK4;
 #if defined(CWEN_AVX512)
   __m512 a0=_mm512_setzero_ps(), a1=_mm512_setzero_ps();
   __m512 b0=_mm512_setzero_ps(), b1=_mm512_setzero_ps();
@@ -1960,7 +1960,7 @@ static inline __m128i q6k_i8(__m128i qv, __m128i hv, int hi, int sh) {
   const __m128i h2=_mm_and_si128(_mm_srli_epi16(hv,sh),_mm_set1_epi8(0x03));
   return _mm_sub_epi8(_mm_or_si128(lo,_mm_slli_epi16(h2,4)),_mm_set1_epi8(32));
 }
-static inline __m256 q6k_grp_dot_avx2(__m128i qv, __m128i hv, int hi, int sh,
+static inline __attribute__((unused)) __m256 q6k_grp_dot_avx2(__m128i qv, __m128i hv, int hi, int sh,
                                       __m256 y0, __m256 y1) {
   const __m128i q=q6k_i8(qv,hv,hi,sh);
   const __m256 f0=_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q));
@@ -2387,7 +2387,7 @@ static inline __m256i q4_unpack_u8_256(__m128i q128, __m256i m0f) {
   __m256i hi=_mm256_srli_epi16(q2,4);
   return _mm256_and_si256(_mm256_blend_epi32(q2,hi,0xF0),m0f);
 }
-static inline void quant_q8_0_blk32_avx2(__m256 v0, __m256 v1, __m256 v2, __m256 v3,
+static inline __attribute__((unused)) void quant_q8_0_blk32_avx2(__m256 v0, __m256 v1, __m256 v2, __m256 v3,
                                          block_q8_act *restrict dst) {
   const __m256 sign=_mm256_set1_ps(-0.0f);
   __m256 a0=_mm256_max_ps(_mm256_andnot_ps(sign,v0),_mm256_andnot_ps(sign,v1));
@@ -3213,7 +3213,7 @@ dot_q4_1_q8(const block_q4_1 *restrict w, const block_q8_act *restrict qx, int n
 #endif
 }
 
-static void CWEN_HOT
+static void __attribute__((unused)) CWEN_HOT
 dot_q4_1_2row_q8(const block_q4_1 *restrict w0, const block_q4_1 *restrict w1,
                  const block_q8_act *restrict qx, int nb,
                  float *restrict o0, float *restrict o1) {
@@ -3636,7 +3636,7 @@ static void CWEN_HOT
 dot_q4_0r4_4row(const block_q4_0r4 *restrict w, const float *restrict y, int n,
                 float *restrict o0, float *restrict o1,
                 float *restrict o2, float *restrict o3) {
-  int nb=n/QK4;
+  int nb __attribute__((unused))=n/QK4;
 #if defined(CWEN_AVX512)
   __m512 a0=_mm512_setzero_ps(), a1=_mm512_setzero_ps();
   __m512 a2=_mm512_setzero_ps(), a3=_mm512_setzero_ps();
@@ -3804,7 +3804,7 @@ static void CWEN_HOT
 dot_q4_1r4_4row(const block_q4_1r4 *restrict w, const float *restrict y, int n,
                 float *restrict o0, float *restrict o1,
                 float *restrict o2, float *restrict o3) {
-  int nb=n/QK4;
+  int nb __attribute__((unused))=n/QK4;
 #if defined(__AVX2__) && defined(__F16C__)
   __m256 a0=_mm256_setzero_ps(), a1=_mm256_setzero_ps();
   __m256 a2=_mm256_setzero_ps(), a3=_mm256_setzero_ps();
@@ -3841,7 +3841,7 @@ dot_q4_1r4_4row_sy(const block_q4_1r4 *restrict w, const float *restrict y,
                    const float *restrict sy_buf, int n,
                    float *restrict o0, float *restrict o1,
                    float *restrict o2, float *restrict o3) {
-  int nb=n/QK4;
+  int nb __attribute__((unused))=n/QK4;
 #if defined(__AVX2__) && defined(__F16C__)
   __m256 a0=_mm256_setzero_ps(), a1=_mm256_setzero_ps();
   __m256 a2=_mm256_setzero_ps(), a3=_mm256_setzero_ps();
@@ -4160,7 +4160,7 @@ dot_q6_krs_2row(const uint8_t *restrict qs0, const block_q6_krs_sc *restrict sc0
                 const uint8_t *restrict qs1, const block_q6_krs_sc *restrict sc1,
                 const float *restrict y, int n,
                 float *restrict o0, float *restrict o1) {
-  int nb=n/QK_K;
+  int nb __attribute__((unused))=n/QK_K;
 #if defined(__AVX2__)
   __m256 a0=_mm256_setzero_ps(), a1=_mm256_setzero_ps();
   __m256 b0=_mm256_setzero_ps(), b1=_mm256_setzero_ps();
@@ -7644,7 +7644,7 @@ static void rope_tables(int pos) {
   float mscale=1.f;
   double lo_floor=0.0, inv_span=0.0;
   if(g_yarn_on){
-    double lth=log(ROPE_THETA);
+    double lth=log((double)ROPE_THETA);
     double cd_fast=0.5*(double)NROT*log(Yarn_orig_max/(Yarn_beta_fast*2.0*M_PI))/lth;
     double cd_slow=0.5*(double)NROT*log(Yarn_orig_max/(Yarn_beta_slow*2.0*M_PI))/lth;
     lo_floor=floor(cd_fast);
@@ -7662,7 +7662,7 @@ static void rope_tables(int pos) {
     for(int p=0;p<n;p++) {
       float freq;
       if(g_yarn_on){
-        double inv_e=1.0/pow(ROPE_THETA,(double)idx/(double)NROT);
+        double inv_e=1.0/pow((double)ROPE_THETA,(double)idx/(double)NROT);
         double inv_i=inv_e/Yarn_factor;
         /* correction dims in HF units (their pair index i_h = idx/2) */
         double ramp=((double)idx*0.5-lo_floor)*inv_span;
@@ -11137,7 +11137,8 @@ static void mtp_step(int token_id,int pos,const float *h_target,float *out_h){
 /* Where a drafted cycle's time actually goes, under CWEN_SPEC_DEBUG=1: the
    nextn layer is ~2% of a target sweep but the shared lm_head it needs per
    proposal is ~7%, so the head, not the layer, sets the draft budget. */
-static double mtp_t_step,mtp_t_head,mtp_t_commit; static long mtp_n_step,mtp_n_head;
+static double mtp_t_step __attribute__((unused)),mtp_t_head __attribute__((unused)),mtp_t_commit __attribute__((unused));
+static long mtp_n_step __attribute__((unused)),mtp_n_head __attribute__((unused));
 static double mtp_now(void){
   if(!Scfg_debug) return 0.0;
   struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
