@@ -1329,6 +1329,51 @@ static inline void attention_apply_gate(float *restrict o, const float *restrict
   for(int i=0;i<HD;i++) o[i]=(o[i]*inv)*sigmoid(g[i]);
 }
 
+static inline void cwen_backend_rope_rotate(float *q, int n_heads, const float *C, const float *S, int npairs) {
+  for(int h=0;h<n_heads;h++) {
+    float *v=q+(size_t)h*HD;
+    for(int idx=0;idx<npairs;idx++) {
+      float c=C[idx], s=S[idx];
+      int i0=idx*2, i1=i0+1;
+      float a=v[i0], b=v[i1];
+      v[i0]=a*c - b*s; v[i1]=a*s + b*c;
+    }
+  }
+}
+
+static int argmax_of(const float *lg) {
+  /* Scalar max scan over V=248320 logits (~1MB) */
+  int bi=0; float bv=lg[0];
+  int i=0;
+  /* pointer walk: gcc13+flto misproves the indexed form as OOB once this
+     inlines into the speculative driver (heap rows of Blogits) */
+  { const float *p=lg+i,*pe=lg+V;
+    for(;p<pe;p++,i++){ if(*p>bv){bv=*p;bi=i;} } }
+  return bi;
+}
+
+/* paired split-Q8 dual dot: physical rows [2r]=A, [2r+1]=B share x loads */
+static inline void cwen_backend_q8si_row(const Tensor *restrict W, int r,
+                            const float *restrict x,
+                            float *restrict ya, float *restrict yb) {
+  const int K=W->ne0, nb=K/QK4;
+  const size_t rb=(size_t)K+(size_t)nb*2;
+  const int8_t *qa=(const int8_t*)W->data+(size_t)(2*r)*rb;
+  const int8_t *qb=qa+rb;
+  const uint16_t *sa=(const uint16_t*)(qa+K);
+  const uint16_t *sb=(const uint16_t*)(qb+K);
+  float s0=0, s1=0;
+  for(int b=0;b<nb;b++){
+    float da=f16_fast(sa[b]), db=f16_fast(sb[b]); const float *xx=x+b*32;
+    for(int j=0;j<32;j++){
+      s0+=(float)qa[b*32+j]*da*xx[j];
+      s1+=(float)qb[b*32+j]*db*xx[j];
+    }
+  }
+  *ya=s0; *yb=s1;
+}
+
+
 static void cwen_scalar_rmsnorm(float *o, const float *x, const float *w, int n) {
   double ss=0.0;
   for(int i=0;i<n;i++) ss+=(double)x[i]*(double)x[i];

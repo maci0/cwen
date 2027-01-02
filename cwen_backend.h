@@ -253,6 +253,58 @@ static void cwen_backend_gemvb_lm_head(const float *X, float *Y, int B);
 #define cwen_backend_silu_vec cwen_scalar_silu_vec
 #endif
 
+#if defined(CWEN_AVX512)
+#define CWEN_BACKEND_MLP_STRIP 16
+#define CWEN_BACKEND_MLP_FUSE_PREP 0
+#define CWEN_BACKEND_MLP_PACKED_PAIRS 1
+#elif defined(__AVX2__)
+#define CWEN_BACKEND_MLP_STRIP 8
+#define CWEN_BACKEND_MLP_FUSE_PREP 1
+#define CWEN_BACKEND_MLP_PACKED_PAIRS 1
+#else
+#define CWEN_BACKEND_MLP_STRIP 1
+#define CWEN_BACKEND_MLP_FUSE_PREP 0
+#define CWEN_BACKEND_MLP_PACKED_PAIRS 0
+#endif
+
+#define cwen_backend_argmax argmax_of
+#define cwen_backend_compute_sy_buf compute_sy_buf
+#define cwen_backend_gemv_row_q8 gemv_row_q8
+#define cwen_backend_dot_f32 dot_f32
+#define cwen_backend_dot_f32_f16 dot_f32_f16
+#define cwen_backend_dot_q4_0 dot_q4_0
+#define cwen_backend_dot_q4_0_2row dot_q4_0_2row
+#define cwen_backend_dot_q4_0_2row_q8 dot_q4_0_2row_q8
+#define cwen_backend_dot_q4_0_4row_q8 dot_q4_0_4row_q8
+#define cwen_backend_dot_q4_0_q8 dot_q4_0_q8
+#define cwen_backend_dot_q4_0r4_4row dot_q4_0r4_4row
+#define cwen_backend_dot_q4_0r4_4row_q8 dot_q4_0r4_4row_q8
+#define cwen_backend_dot_q4_0rs dot_q4_0rs
+#define cwen_backend_dot_q4_0rs_2mat dot_q4_0rs_2mat
+#define cwen_backend_dot_q4_0rs_2row dot_q4_0rs_2row
+#define cwen_backend_dot_q4_0rs_2row_q8 dot_q4_0rs_2row_q8
+#define cwen_backend_dot_q4_0rs_q8 dot_q4_0rs_q8
+#define cwen_backend_dot_q4_0rsi_2mat dot_q4_0rsi_2mat
+#define cwen_backend_dot_q4_0rsi_2mat_2row_q8 dot_q4_0rsi_2mat_2row_q8
+#define cwen_backend_dot_q4_0rsi_2mat_q8 dot_q4_0rsi_2mat_q8
+#define cwen_backend_dot_q4_1 dot_q4_1
+#define cwen_backend_dot_q4_1_2row dot_q4_1_2row
+#define cwen_backend_dot_q4_1_2row_sy dot_q4_1_2row_sy
+#define cwen_backend_dot_q4_1_4row_q8 dot_q4_1_4row_q8
+#define cwen_backend_dot_q4_1_q8 dot_q4_1_q8
+#define cwen_backend_dot_q4_1r4_4row dot_q4_1r4_4row
+#define cwen_backend_dot_q4_1r4_4row_q8 dot_q4_1r4_4row_q8
+#define cwen_backend_dot_q4_1r4_4row_sy dot_q4_1r4_4row_sy
+#define cwen_backend_dot_q4_K dot_q4_K
+#define cwen_backend_dot_q4_K_2row_q8k dot_q4_K_2row_q8k
+#define cwen_backend_dot_q4_K_q8k dot_q4_K_q8k
+#define cwen_backend_dot_q4_kr2_2row_q8k dot_q4_kr2_2row_q8k
+#define cwen_backend_dot_q4_kr2_2row_sy dot_q4_kr2_2row_sy
+#define cwen_backend_dot_q4_kr2_row dot_q4_kr2_row
+#define cwen_backend_dot_q5_kr2_2row_q8k dot_q5_kr2_2row_q8k
+#define cwen_backend_dot_q5_kr2_2row_sy dot_q5_kr2_2row_sy
+#define cwen_backend_dot_q5_kr2_row dot_q5_kr2_row
+
 static inline float cwen_backend_gemv_row(const Tensor *W, const float *x, int i) {
   /* an unknown type here would return 0.f and poison downstream activations
      silently; load-time validators accept exactly matmul_type_ok's set */
