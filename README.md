@@ -182,7 +182,10 @@ Interactive website & 3D visual walkthrough: **[maci0.github.io/cwen](https://ma
 
 | Path | Role |
 |---|---|
-| `cwen.c` | the entire engine |
+| `cwen.c` | model, state, caches, orchestration, and fused call sites |
+| `cwen_backend.h` | tensor/layout contract, backend interface, and shared dispatch |
+| `cwen_scalar.h` | portable scalar reference backend |
+| `cwen_x86.h` | AVX2 and AVX-512 backend implementations |
 | `cwen_tune.h` | GA-tuned OpenMP/kernel constants |
 | `Makefile` | build, goldens, benches, lint, fuzz entry points (`make help`) |
 | `tools/` | download, tokenize, goldens, numpy references, packing, sweeps, fuzzing |
